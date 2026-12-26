@@ -6,8 +6,16 @@
 use std::process::Command;
 
 fn run(cli: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(cli)
-        .args(args)
+    let mut command = Command::new(cli);
+    command.args(args);
+    // rtss-cli is a console program: without this a console window flashes on every call.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = command
         .output()
         .map_err(|e| format!("Could not launch {cli}: {e}"))?;
     if !out.status.success() {

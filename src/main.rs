@@ -1,3 +1,6 @@
+// No console window in release builds; debug builds keep it for error messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod icons;
 mod rtss;
 mod shm;
