@@ -1,8 +1,18 @@
+mod icons;
 mod rtss;
+mod telemetry;
+mod usage;
 
 use eframe::egui;
-use std::{path::PathBuf, time::{Duration, Instant}};
+use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, time::{Duration, Instant}};
 use sysinfo::System;
+
+struct Running {
+    name: String,
+    path: PathBuf,
+    pid: u32,
+    memory: u64,
+}
 
 struct App {
     fps_text: String,
@@ -10,9 +20,18 @@ struct App {
     rtss_cli: String,
     status: String,
     last_scan: Instant,
-    processes: Vec<(String, PathBuf)>,
+    processes: Vec<Running>,
+    show_all: bool,
+    icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    monitor: usage::Monitor,
+    usage: usage::Usage,
+    last_usage: Instant,
     system: System,
     pin: bool,
+    live: Result<Option<telemetry::Sample>, String>,
+    history: VecDeque<f32>,
+    monitored: Option<PathBuf>,
+    last_sample: Instant,
 }
 
 impl Default for App {
@@ -24,8 +43,17 @@ impl Default for App {
             status: "Ready — connect to RTSS to apply a real frame cap.".into(),
             last_scan: Instant::now() - Duration::from_secs(5),
             processes: Vec::new(),
+            show_all: false,
+            icons: HashMap::new(),
+            monitor: usage::Monitor::new(),
+            usage: usage::Usage::default(),
+            last_usage: Instant::now() - Duration::from_secs(5),
             system: System::new_all(),
             pin: false,
+            live: Ok(None),
+            history: VecDeque::new(),
+            monitored: None,
+            last_sample: Instant::now(),
         }
     }
 }
@@ -33,17 +61,27 @@ impl Default for App {
 impl App {
     fn scan_processes(&mut self) {
         self.system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        // By default only list programs that have a window, so services stay hidden.
+        let windowed = icons::windowed_pids();
         let mut found = Vec::new();
         for (pid, process) in self.system.processes() {
             let name = process.name().to_string_lossy().to_string();
-            if name.to_ascii_lowercase().ends_with(".exe") {
-                if let Some(path) = process.exe() {
-                    found.push((format!("{name}  (PID {})", pid), path.to_path_buf()));
-                }
+            let pid = pid.as_u32();
+            if !name.to_ascii_lowercase().ends_with(".exe") || pid == std::process::id() {
+                continue;
+            }
+            if !self.show_all && !windowed.contains(&pid) {
+                continue;
+            }
+            if let Some(path) = process.exe() {
+                found.push(Running { name, path: path.to_path_buf(), pid, memory: process.memory() });
             }
         }
-        found.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-        found.dedup_by(|a, b| a.1 == b.1);
+        // Same program several times: keep the one using the most memory.
+        found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+            .then(b.memory.cmp(&a.memory)));
+        found.dedup_by(|a, b| a.path == b.path);
         self.processes = found;
     }
 
@@ -100,6 +138,119 @@ impl App {
             .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("RTSS.exe"))
     }
 
+    fn sample_telemetry(&mut self) {
+        if self.monitored != self.selected_exe {
+            self.monitored = self.selected_exe.clone();
+            self.history.clear();
+            self.live = Ok(None);
+        } else if self.last_sample.elapsed() < Duration::from_millis(100) {
+            return;
+        }
+        self.last_sample = Instant::now();
+        let Some(name) = self.monitored.as_ref().and_then(|p| p.file_name()).and_then(|s| s.to_str()) else {
+            return;
+        };
+        self.live = telemetry::read(name);
+        if let Ok(Some(sample)) = &self.live {
+            self.history.push_back(sample.frametime_ms);
+            if self.history.len() > 200 {
+                self.history.pop_front();
+            }
+        }
+    }
+
+    fn show_telemetry(&self, ui: &mut egui::Ui, green: egui::Color32) {
+        ui.label(egui::RichText::new("LIVE FPS / FRAMETIME").strong());
+        match &self.live {
+            Ok(Some(s)) => {
+                ui.label(egui::RichText::new(format!(
+                    "FPS: {:.0}  |  Frametime: {:.2} ms  |  API: {}", s.fps, s.frametime_ms, s.api
+                )).size(20.0));
+            }
+            Ok(None) => { ui.label("No frame data. Select a game that is running and rendering."); }
+            Err(e) => { ui.label(e); }
+        }
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 110.0), egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(45, 45, 45));
+        // Vertical scale grows with spikes so they stay visible.
+        let top = self.history.iter().copied().fold(33.4_f32, f32::max) * 1.2;
+        let step = rect.width() / 199.0;
+        let first = rect.right() - step * self.history.len().saturating_sub(1) as f32;
+        let points: Vec<egui::Pos2> = self.history.iter().enumerate()
+            .map(|(i, ms)| egui::pos2(first + i as f32 * step, rect.bottom() - ms / top * rect.height()))
+            .collect();
+        painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, green)));
+        painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP,
+            format!("{top:.0} ms"), egui::FontId::proportional(12.0), egui::Color32::GRAY);
+        ui.label(egui::RichText::new("Sampled 10 times a second from RTSS; very short spikes can be missed.")
+            .color(egui::Color32::GRAY));
+    }
+
+    fn sample_usage(&mut self) {
+        if self.last_usage.elapsed() >= Duration::from_secs(1) {
+            self.usage = self.monitor.sample();
+            self.last_usage = Instant::now();
+        }
+    }
+
+    fn show_usage(&self, ui: &mut egui::Ui, green: egui::Color32) {
+        const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+        let u = &self.usage;
+        let ram = if u.ram_total == 0 { 0.0 } else { u.ram_used as f32 / u.ram_total as f32 };
+        ui.columns(3, |columns| {
+            let cards = [
+                ("CPU", format!("{:.0}%", u.cpu), u.cpu / 100.0),
+                ("GPU", u.gpu.map_or("N/A".into(), |g| format!("{g:.0}%")), u.gpu.unwrap_or(0.0) / 100.0),
+                ("RAM", format!("{:.1} / {:.1} GB", u.ram_used as f64 / GB, u.ram_total as f64 / GB), ram),
+            ];
+            for (column, (title, value, fill)) in columns.iter_mut().zip(cards) {
+                column.group(|ui| {
+                    ui.label(egui::RichText::new(title).color(egui::Color32::GRAY));
+                    ui.label(egui::RichText::new(value).size(18.0).strong());
+                    ui.add(egui::ProgressBar::new(fill.clamp(0.0, 1.0)).desired_height(5.0).fill(green));
+                });
+            }
+        });
+    }
+
+    /// One iOS-style app tile: rounded-square icon with the .exe details underneath.
+    fn app_tile(&mut self, ui: &mut egui::Ui, name: &str, path: &Path, detail: &str, green: egui::Color32) -> bool {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(112.0, 118.0), egui::Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let selected = self.selected_exe.as_deref() == Some(path);
+        let back = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 38.0), egui::vec2(68.0, 68.0));
+        let fill = if response.hovered() { 72 } else { 55 };
+        ui.painter().rect_filled(back, 18.0, egui::Color32::from_gray(fill));
+        if selected {
+            ui.painter().rect_stroke(back.expand(2.0), 20.0, egui::Stroke::new(2.5_f32, green));
+        }
+        // Load icons only for tiles that are on screen.
+        let ctx = ui.ctx().clone();
+        let texture = self.icons.entry(path.to_path_buf()).or_insert_with(|| {
+            icons::load(path).map(|image| ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR))
+        });
+        if let Some(texture) = texture {
+            egui::Image::new(&*texture).rounding(12.0).paint_at(ui, back.shrink(8.0));
+        } else {
+            let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            ui.painter().text(back.center(), egui::Align2::CENTER_CENTER, letter,
+                egui::FontId::proportional(28.0), egui::Color32::WHITE);
+        }
+        let short = if name.chars().count() > 16 {
+            format!("{}…", name.chars().take(15).collect::<String>())
+        } else {
+            name.to_owned()
+        };
+        ui.painter().text(egui::pos2(rect.center().x, rect.top() + 80.0), egui::Align2::CENTER_TOP, short,
+            egui::FontId::proportional(13.0), egui::Color32::WHITE);
+        ui.painter().text(egui::pos2(rect.center().x, rect.top() + 98.0), egui::Align2::CENTER_TOP, detail,
+            egui::FontId::proportional(11.0), egui::Color32::GRAY);
+        response.on_hover_text(path.display().to_string()).clicked()
+    }
+
     fn choose_exe(&mut self) {
         if let Some(path) = rfd::FileDialog::new().add_filter("Windows executable", &["exe"]).pick_file() {
             self.selected_exe = Some(path);
@@ -114,6 +265,9 @@ impl eframe::App for App {
             self.last_scan = Instant::now();
         }
 
+        self.sample_telemetry();
+        self.sample_usage();
+
         let bg = egui::Color32::from_rgb(30, 30, 30);
         let panel = egui::Color32::from_rgb(39, 39, 39);
         let green = egui::Color32::from_rgb(38, 190, 130);
@@ -127,6 +281,7 @@ impl eframe::App for App {
         ctx.set_style(style);
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -153,26 +308,24 @@ impl eframe::App for App {
                         .unwrap_or_else(|| "No game selected".into());
                     ui.label(selected);
                     if ui.button("Browse .exe").clicked() { self.choose_exe(); }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Running process:");
-                    let mut current = self.selected_exe.clone();
-                    let label = current.as_ref().and_then(|p| p.file_name())
-                        .map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    egui::ComboBox::from_id_salt("process_picker")
-                        .selected_text(if label.is_empty() { "Select process…" } else { &label })
-                        .width(270.0)
-                        .show_ui(ui, |ui| {
-                            for (name, path) in &self.processes {
-                                if ui.selectable_label(current.as_ref() == Some(path), name).clicked() {
-                                    current = Some(path.clone());
-                                }
-                            }
-                        });
-                    self.selected_exe = current;
-                    if ui.button("↻").on_hover_text("Refresh process list").clicked() {
+                    let refresh = ui.button("↻").on_hover_text("Refresh app list").clicked();
+                    if ui.checkbox(&mut self.show_all, "Show all processes").changed() || refresh {
                         self.scan_processes();
                     }
+                });
+                egui::ScrollArea::vertical().id_salt("apps").max_height(244.0).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let apps: Vec<(String, PathBuf, String)> = self.processes.iter().map(|a| (
+                            a.name.clone(),
+                            a.path.clone(),
+                            format!("PID {} · {} MB", a.pid, a.memory / (1024 * 1024)),
+                        )).collect();
+                        for (name, path, detail) in apps {
+                            if self.app_tile(ui, &name, &path, &detail, green) {
+                                self.selected_exe = Some(path);
+                            }
+                        }
+                    });
                 });
             });
 
@@ -213,19 +366,19 @@ impl eframe::App for App {
             ui.label(&self.status);
             ui.add_space(8.0);
             ui.separator();
-            ui.label(egui::RichText::new("Frame-time target reference").strong());
-            let fps: f32 = self.fps_text.trim().parse::<f32>().unwrap_or(60.0).max(1.0);
-            ui.label(format!("{} FPS  ≈  {:.2} ms per frame", fps as u32, 1000.0 / fps));
-            ui.label(egui::RichText::new("Live FPS / frame-time graph is not included in this first build.").italics().color(egui::Color32::GRAY));
+            self.show_telemetry(ui, green);
+            ui.add_space(10.0);
+            self.show_usage(ui, green);
+            });
         });
-        ctx.request_repaint_after(Duration::from_millis(250));
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
 }
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 590.0])
+            .with_inner_size([760.0, 800.0])
             .with_min_inner_size([650.0, 500.0])
             .with_title("Recelix FPS Pacer"),
         ..Default::default()
