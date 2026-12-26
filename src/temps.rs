@@ -1,13 +1,11 @@
-//! CPU and GPU temperatures.
-//! MSI Afterburner publishes both in shared memory (layout from MAHMSharedMemory.h).
-//! Without it, the GPU temperature still works on NVIDIA cards through NVML.
-//! Windows has no reliable built-in way to read the CPU temperature.
+//! GPU temperature.
+//! NVIDIA cards are read through NVML, which comes with the driver.
+//! MSI Afterburner's shared memory (layout from MAHMSharedMemory.h) is used if it is running.
 
 use crate::shm;
 
 #[derive(Default, Clone, Copy)]
 pub struct Temps {
-    pub cpu: Option<f32>,
     pub gpu: Option<f32>,
 }
 
@@ -31,7 +29,6 @@ fn parse(read: &shm::ReadU32) -> Option<Temps> {
             continue;
         }
         match name {
-            b"CPU temperature" => temps.cpu = Some(value),
             b"GPU temperature" | b"GPU1 temperature" => temps.gpu = temps.gpu.or(Some(value)),
             _ => {}
         }

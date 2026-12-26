@@ -177,8 +177,7 @@ impl App {
             Ok(None) => { ui.label("No frame data. Select a game that is running and rendering."); }
             Err(e) => { ui.label(e); }
         }
-        ui.label(egui::RichText::new(self.temperature_text()).size(18.0))
-            .on_hover_text("CPU temperature needs MSI Afterburner running.");
+        ui.label(egui::RichText::new(self.temperature_text()).size(18.0));
         self.graph(ui, 110.0, green);
         ui.label(egui::RichText::new("Sampled 10 times a second from RTSS; very short spikes can be missed.")
             .color(egui::Color32::GRAY));
@@ -186,7 +185,7 @@ impl App {
 
     fn temperature_text(&self) -> String {
         let show = |t: Option<f32>| t.map_or("N/A".to_string(), |t| format!("{t:.0} °C"));
-        format!("CPU temp: {}  |  GPU temp: {}", show(self.usage.temps.cpu), show(self.usage.temps.gpu))
+        format!("GPU temp: {}", show(self.usage.temps.gpu))
     }
 
     fn graph(&self, ui: &mut egui::Ui, height: f32, green: egui::Color32) {
