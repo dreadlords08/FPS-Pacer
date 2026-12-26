@@ -2,6 +2,7 @@
 //! GPU load comes from the Windows "GPU Engine" performance counters (3D engine),
 //! so it works with NVIDIA, AMD and Intel.
 
+use crate::temps::{Sensors, Temps};
 use sysinfo::System;
 
 #[derive(Default)]
@@ -11,16 +12,18 @@ pub struct Usage {
     pub ram_total: u64,
     /// None when Windows does not expose the counter (or on the first reading).
     pub gpu: Option<f32>,
+    pub temps: Temps,
 }
 
 pub struct Monitor {
     system: System,
     gpu: Option<gpu::Counter>,
+    sensors: Sensors,
 }
 
 impl Monitor {
     pub fn new() -> Self {
-        Self { system: System::new(), gpu: gpu::Counter::new() }
+        Self { system: System::new(), gpu: gpu::Counter::new(), sensors: Sensors::new() }
     }
 
     /// Call about once a second; CPU and GPU load are measured between calls.
@@ -32,6 +35,7 @@ impl Monitor {
             ram_used: self.system.used_memory(),
             ram_total: self.system.total_memory(),
             gpu: self.gpu.as_mut().and_then(|c| c.sample()),
+            temps: self.sensors.read(),
         }
     }
 }

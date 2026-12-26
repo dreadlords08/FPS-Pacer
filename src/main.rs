@@ -1,6 +1,8 @@
 mod icons;
 mod rtss;
+mod shm;
 mod telemetry;
+mod temps;
 mod usage;
 
 use eframe::egui;
@@ -28,6 +30,9 @@ struct App {
     last_usage: Instant,
     system: System,
     pin: bool,
+    mini: bool,
+    /// Full window size, maximized state and pin state, restored when leaving pop-out.
+    before_mini: (egui::Vec2, bool, bool),
     live: Result<Option<telemetry::Sample>, String>,
     history: VecDeque<f32>,
     monitored: Option<PathBuf>,
@@ -50,6 +55,8 @@ impl Default for App {
             last_usage: Instant::now() - Duration::from_secs(5),
             system: System::new_all(),
             pin: false,
+            mini: false,
+            before_mini: (egui::vec2(760.0, 800.0), false, false),
             live: Ok(None),
             history: VecDeque::new(),
             monitored: None,
@@ -170,21 +177,91 @@ impl App {
             Ok(None) => { ui.label("No frame data. Select a game that is running and rendering."); }
             Err(e) => { ui.label(e); }
         }
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 110.0), egui::Sense::hover());
+        ui.label(egui::RichText::new(self.temperature_text()).size(18.0))
+            .on_hover_text("CPU temperature needs MSI Afterburner running.");
+        self.graph(ui, 110.0, green);
+        ui.label(egui::RichText::new("Sampled 10 times a second from RTSS; very short spikes can be missed.")
+            .color(egui::Color32::GRAY));
+    }
+
+    fn temperature_text(&self) -> String {
+        let show = |t: Option<f32>| t.map_or("N/A".to_string(), |t| format!("{t:.0} °C"));
+        format!("CPU temp: {}  |  GPU temp: {}", show(self.usage.temps.cpu), show(self.usage.temps.gpu))
+    }
+
+    fn graph(&self, ui: &mut egui::Ui, height: f32, green: egui::Color32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(45, 45, 45));
-        // Vertical scale grows with spikes so they stay visible.
-        let top = self.history.iter().copied().fold(33.4_f32, f32::max) * 1.2;
+        // The scale stops at 100 ms so one loading stall does not flatten everything else.
+        let top = self.history.iter().copied().fold(33.4_f32, f32::max).min(100.0);
         let step = rect.width() / 199.0;
         let first = rect.right() - step * self.history.len().saturating_sub(1) as f32;
         let points: Vec<egui::Pos2> = self.history.iter().enumerate()
-            .map(|(i, ms)| egui::pos2(first + i as f32 * step, rect.bottom() - ms / top * rect.height()))
+            .map(|(i, ms)| egui::pos2(first + i as f32 * step, rect.bottom() - (ms / top).min(0.98) * rect.height()))
             .collect();
         painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, green)));
         painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP,
             format!("{top:.0} ms"), egui::FontId::proportional(12.0), egui::Color32::GRAY);
-        ui.label(egui::RichText::new("Sampled 10 times a second from RTSS; very short spikes can be missed.")
-            .color(egui::Color32::GRAY));
+    }
+
+    fn set_mini(&mut self, ctx: &egui::Context, mini: bool) {
+        use egui::ViewportCommand as Cmd;
+        self.mini = mini;
+        if mini {
+            let (size, maximized) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.inner_rect.map(|r| r.size()), v.maximized.unwrap_or(false))
+            });
+            self.before_mini = (size.unwrap_or(self.before_mini.0), maximized, self.pin);
+            self.pin = true;
+            ctx.send_viewport_cmd(Cmd::Maximized(false));
+            ctx.send_viewport_cmd(Cmd::MinInnerSize(egui::vec2(320.0, 230.0)));
+            ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(420.0, 260.0)));
+        } else {
+            let (size, maximized, pin) = self.before_mini;
+            self.pin = pin;
+            ctx.send_viewport_cmd(Cmd::MinInnerSize(egui::vec2(650.0, 500.0)));
+            ctx.send_viewport_cmd(Cmd::InnerSize(size));
+            ctx.send_viewport_cmd(Cmd::Maximized(maximized));
+        }
+        self.send_window_level(ctx);
+    }
+
+    fn send_window_level(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            if self.pin { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
+        ));
+    }
+
+    /// The small floating window: live numbers and graph only.
+    fn show_mini(&mut self, ctx: &egui::Context, green: egui::Color32) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(if self.pin { "📌 Pinned" } else { "📌 Pin" }).clicked() {
+                    self.pin = !self.pin;
+                    self.send_window_level(ctx);
+                }
+                if ui.button("Full window").clicked() {
+                    self.set_mini(ctx, false);
+                }
+            });
+            let game = self.selected_exe.as_ref().and_then(|p| p.file_name())
+                .map_or("No game selected".into(), |n| n.to_string_lossy().to_string());
+            ui.label(egui::RichText::new(game).color(egui::Color32::GRAY));
+            match &self.live {
+                Ok(Some(s)) => ui.label(egui::RichText::new(format!(
+                    "FPS: {:.0}  |  {:.2} ms  |  {}", s.fps, s.frametime_ms, s.api)).size(20.0)),
+                Ok(None) => ui.label("No frame data yet."),
+                Err(e) => ui.label(e),
+            };
+            ui.label(self.temperature_text());
+            let u = &self.usage;
+            ui.label(format!("CPU {:.0}%  |  GPU {}  |  RAM {:.1} GB", u.cpu,
+                u.gpu.map_or("N/A".into(), |g| format!("{g:.0}%")),
+                u.ram_used as f64 / (1024.0 * 1024.0 * 1024.0)));
+            self.graph(ui, ui.available_height().max(60.0), green);
+        });
     }
 
     fn sample_usage(&mut self) {
@@ -280,6 +357,12 @@ impl eframe::App for App {
         style.visuals.selection.bg_fill = green;
         ctx.set_style(style);
 
+        if self.mini {
+            self.show_mini(ctx, green);
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(8.0);
@@ -290,11 +373,12 @@ impl eframe::App for App {
                         .color(egui::Color32::LIGHT_GRAY));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(if self.pin { "📌 Pinned" } else { "Pin (UI only)" }).clicked() {
+                    if ui.button("⧉ Pop out").on_hover_text("Small floating window").clicked() {
+                        self.set_mini(ctx, true);
+                    }
+                    if ui.button(if self.pin { "📌 Pinned" } else { "📌 Pin" }).clicked() {
                         self.pin = !self.pin;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                            if self.pin { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
-                        ));
+                        self.send_window_level(ctx);
                     }
                 });
             });
@@ -380,7 +464,9 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([760.0, 800.0])
             .with_min_inner_size([650.0, 500.0])
-            .with_title("Recelix FPS Pacer"),
+            .with_title("Recelix FPS Pacer")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                .expect("assets/icon.png is a valid PNG")),
         ..Default::default()
     };
     eframe::run_native("Recelix FPS Pacer", options, Box::new(|_cc| Ok(Box::<App>::default())))
