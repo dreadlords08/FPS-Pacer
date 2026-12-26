@@ -3,11 +3,18 @@ mod rtss;
 mod shm;
 mod telemetry;
 mod temps;
+mod theme;
 mod usage;
 
-use eframe::egui;
+use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense};
 use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, time::{Duration, Instant}};
 use sysinfo::System;
+use theme::{bold, faint, light, regular, Theme, CYAN, MINT, MUTED, WHITE};
+
+const GAP: f32 = 20.0;
+const FULL_MIN: [f32; 2] = [760.0, 560.0];
+const MINI_SIZE: [f32; 2] = [480.0, 500.0];
+const MINI_MIN: [f32; 2] = [420.0, 400.0];
 
 struct Running {
     name: String,
@@ -17,6 +24,7 @@ struct Running {
 }
 
 struct App {
+    theme: Theme,
     fps_text: String,
     selected_exe: Option<PathBuf>,
     rtss_cli: String,
@@ -39,9 +47,11 @@ struct App {
     last_sample: Instant,
 }
 
-impl Default for App {
-    fn default() -> Self {
+impl App {
+    fn new(ctx: &egui::Context) -> Self {
+        theme::install(ctx);
         Self {
+            theme: Theme::new(ctx),
             fps_text: "60".into(),
             selected_exe: None,
             rtss_cli: "rtss-cli.exe".into(),
@@ -56,16 +66,14 @@ impl Default for App {
             system: System::new_all(),
             pin: false,
             mini: false,
-            before_mini: (egui::vec2(760.0, 800.0), false, false),
+            before_mini: (vec2(1280.0, 860.0), false, false),
             live: Ok(None),
             history: VecDeque::new(),
             monitored: None,
             last_sample: Instant::now(),
         }
     }
-}
 
-impl App {
     fn scan_processes(&mut self) {
         self.system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         // By default only list programs that have a window, so services stay hidden.
@@ -166,42 +174,29 @@ impl App {
         }
     }
 
-    fn show_telemetry(&self, ui: &mut egui::Ui, green: egui::Color32) {
-        ui.label(egui::RichText::new("LIVE FPS / FRAMETIME").strong());
-        match &self.live {
-            Ok(Some(s)) => {
-                ui.label(egui::RichText::new(format!(
-                    "FPS: {:.0}  |  Frametime: {:.2} ms  |  API: {}", s.fps, s.frametime_ms, s.api
-                )).size(20.0));
-            }
-            Ok(None) => { ui.label("No frame data. Select a game that is running and rendering."); }
-            Err(e) => { ui.label(e); }
-        }
-        ui.label(egui::RichText::new(self.temperature_text()).size(18.0));
-        self.graph(ui, 110.0, green);
-        ui.label(egui::RichText::new("Sampled 10 times a second from RTSS; very short spikes can be missed.")
-            .color(egui::Color32::GRAY));
-    }
-
-    fn temperature_text(&self) -> String {
-        let show = |t: Option<f32>| t.map_or("N/A".to_string(), |t| format!("{t:.0} °C"));
-        format!("GPU temp: {}", show(self.usage.temps.gpu))
-    }
-
-    fn graph(&self, ui: &mut egui::Ui, height: f32, green: egui::Color32) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(45, 45, 45));
+    fn graph(&self, painter: &egui::Painter, rect: Rect) {
+        let painter = painter.with_clip_rect(rect);
         // The scale stops at 100 ms so one loading stall does not flatten everything else.
         let top = self.history.iter().copied().fold(33.4_f32, f32::max).min(100.0);
+        painter.hline(rect.x_range(), rect.top() + 1.0, egui::Stroke::new(1.0_f32, faint(255, 255, 255, 25)));
         let step = rect.width() / 199.0;
         let first = rect.right() - step * self.history.len().saturating_sub(1) as f32;
         let points: Vec<egui::Pos2> = self.history.iter().enumerate()
-            .map(|(i, ms)| egui::pos2(first + i as f32 * step, rect.bottom() - (ms / top).min(0.98) * rect.height()))
+            .map(|(i, ms)| pos2(first + i as f32 * step, rect.bottom() - (ms / top).min(0.98) * rect.height()))
             .collect();
-        painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, green)));
-        painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP,
-            format!("{top:.0} ms"), egui::FontId::proportional(12.0), egui::Color32::GRAY);
+        let mut area = egui::Mesh::default();
+        for (i, p) in points.iter().enumerate() {
+            area.colored_vertex(*p, faint(130, 110, 220, 70));
+            area.colored_vertex(pos2(p.x, rect.bottom()), faint(130, 110, 220, 50));
+            if i > 0 {
+                let v = i as u32 * 2;
+                area.add_triangle(v - 2, v - 1, v);
+                area.add_triangle(v - 1, v + 1, v);
+            }
+        }
+        painter.add(area);
+        painter.add(egui::Shape::line(points, egui::Stroke::new(3.0_f32, CYAN)));
+        painter.text(rect.left_top() + vec2(0.0, 6.0), Align2::LEFT_TOP, format!("{top:.0} ms"), regular(12.0), MUTED);
     }
 
     fn set_mini(&mut self, ctx: &egui::Context, mini: bool) {
@@ -215,12 +210,12 @@ impl App {
             self.before_mini = (size.unwrap_or(self.before_mini.0), maximized, self.pin);
             self.pin = true;
             ctx.send_viewport_cmd(Cmd::Maximized(false));
-            ctx.send_viewport_cmd(Cmd::MinInnerSize(egui::vec2(320.0, 230.0)));
-            ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(420.0, 260.0)));
+            ctx.send_viewport_cmd(Cmd::MinInnerSize(MINI_MIN.into()));
+            ctx.send_viewport_cmd(Cmd::InnerSize(MINI_SIZE.into()));
         } else {
             let (size, maximized, pin) = self.before_mini;
             self.pin = pin;
-            ctx.send_viewport_cmd(Cmd::MinInnerSize(egui::vec2(650.0, 500.0)));
+            ctx.send_viewport_cmd(Cmd::MinInnerSize(FULL_MIN.into()));
             ctx.send_viewport_cmd(Cmd::InnerSize(size));
             ctx.send_viewport_cmd(Cmd::Maximized(maximized));
         }
@@ -233,34 +228,245 @@ impl App {
         ));
     }
 
-    /// The small floating window: live numbers and graph only.
-    fn show_mini(&mut self, ctx: &egui::Context, green: egui::Color32) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(if self.pin { "📌 Pinned" } else { "📌 Pin" }).clicked() {
-                    self.pin = !self.pin;
-                    self.send_window_level(ctx);
-                }
-                if ui.button("Full window").clicked() {
-                    self.set_mini(ctx, false);
-                }
+    fn pin_button(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let label = if self.pin { "Pinned" } else { "Pin" };
+        if self.theme.chip(ui, rect, label, self.pin).on_hover_text("Keep this window on top").clicked() {
+            self.pin = !self.pin;
+            self.send_window_level(ui.ctx());
+        }
+    }
+
+    fn game_name(&self) -> String {
+        self.selected_exe.as_ref().and_then(|p| p.file_name())
+            .map_or("No game selected".into(), |n| n.to_string_lossy().to_string())
+    }
+
+    /// The gradient card with the live FPS.
+    fn show_hero(&self, ui: &mut egui::Ui, rect: Rect, title: &str) {
+        self.theme.hero(ui.painter(), rect);
+        let painter = ui.painter_at(rect);
+        let x = rect.center().x;
+        let big = (rect.height() * 0.42).clamp(48.0, 144.0);
+        painter.text(pos2(x, rect.top() + rect.height() * 0.13), Align2::CENTER_CENTER, title, regular(16.0), WHITE);
+        let (value, detail) = match &self.live {
+            Ok(Some(s)) => (format!("{:.0}", s.fps), format!("{:.2} ms  •  {}", s.frametime_ms, s.api)),
+            Ok(None) => ("--".into(), "No frame data. Select a game that is rendering.".into()),
+            Err(e) => ("--".into(), e.clone()),
+        };
+        painter.text(pos2(x, rect.top() + rect.height() * 0.45), Align2::CENTER_CENTER, value, light(big), WHITE);
+        let size = if matches!(self.live, Ok(Some(_))) { 20.0 } else { 13.0 };
+        let text = painter.layout(detail, regular(size), WHITE, rect.width() - 32.0);
+        painter.galley(pos2(x - text.size().x / 2.0, rect.top() + rect.height() * 0.76 - text.size().y / 2.0), text, WHITE);
+    }
+
+    /// CPU, GPU (with its temperature) and RAM cards side by side.
+    fn show_usage(&self, ui: &mut egui::Ui, rect: Rect) {
+        const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+        let u = &self.usage;
+        let ram = if u.ram_total == 0 { 0.0 } else { u.ram_used as f32 / u.ram_total as f32 };
+        let gpu_title = u.temps.gpu.map_or("GPU".into(), |t| format!("GPU  •  {t:.0} °C"));
+        let cards = [
+            ("CPU".to_string(), format!("{:.0}%", u.cpu), u.cpu / 100.0),
+            (gpu_title, u.gpu.map_or("N/A".into(), |g| format!("{g:.0}%")), u.gpu.unwrap_or(0.0) / 100.0),
+            ("RAM".to_string(), format!("{:.1} / {:.1} GB", u.ram_used as f64 / GB, u.ram_total as f64 / GB), ram),
+        ];
+        let width = (rect.width() - 2.0 * GAP) / 3.0;
+        for (i, (title, value, fill)) in cards.into_iter().enumerate() {
+            let card = Rect::from_min_size(rect.min + vec2(i as f32 * (width + GAP), 0.0), vec2(width, rect.height()));
+            self.theme.panel(ui.painter(), card);
+            let painter = ui.painter_at(card);
+            let size = (width * 0.105).clamp(14.0, 26.0);
+            painter.text(card.min + vec2(16.0, 14.0), Align2::LEFT_TOP, title, regular(14.0), MUTED);
+            painter.text(pos2(card.left() + 16.0, card.center().y), Align2::LEFT_CENTER, value, regular(size), WHITE);
+            let bar = Rect::from_min_max(pos2(card.left() + 16.0, card.bottom() - 26.0), pos2(card.right() - 16.0, card.bottom() - 17.0));
+            self.theme.bar(&painter, bar, fill);
+        }
+    }
+
+    fn show_limit(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        self.theme.panel(ui.painter(), rect);
+        let inner = rect.shrink2(vec2(24.0, 18.0));
+        ui.painter().text(inner.min, Align2::LEFT_TOP, "Frame rate limit", bold(20.0), WHITE);
+
+        // Typed value for anything that is not one of the presets.
+        let input = Rect::from_min_size(pos2(inner.right() - 76.0, inner.top()), vec2(76.0, 30.0));
+        ui.put(input, egui::TextEdit::singleline(&mut self.fps_text).font(bold(16.0))
+            .horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center));
+        ui.painter().text(pos2(input.left() - 8.0, input.center().y), Align2::RIGHT_CENTER, "Custom FPS", regular(13.0), MUTED);
+
+        const PRESETS: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
+        let gap = 8.0;
+        let width = (inner.width() - gap * 6.0) / 7.0;
+        for (i, v) in PRESETS.into_iter().enumerate() {
+            let chip = Rect::from_min_size(pos2(inner.left() + i as f32 * (width + gap), inner.top() + 48.0), vec2(width, 40.0));
+            let active = self.fps_text.trim() == v.to_string();
+            if self.theme.chip(ui, chip, &v.to_string(), active).clicked() {
+                self.fps_text = v.to_string();
+            }
+        }
+
+        let width = (inner.width() - GAP) / 2.0;
+        let apply = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 54.0), vec2(width, 54.0));
+        if self.theme.action(ui, apply, "APPLY", true).clicked() {
+            self.apply();
+        }
+        if self.theme.action(ui, apply.translate(vec2(width + GAP, 0.0)), "DISABLE LIMIT", false).clicked() {
+            self.clear_limit();
+        }
+    }
+
+    fn show_backend(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        self.theme.panel(ui.painter(), rect);
+        let inner = rect.shrink2(vec2(24.0, 14.0));
+        let painter = ui.painter_at(rect);
+        painter.text(inner.min, Align2::LEFT_TOP, "Backend", bold(18.0), WHITE);
+        painter.text(inner.min + vec2(0.0, 40.0), Align2::LEFT_CENTER, "RTSS CLI:", regular(14.0), WHITE);
+        let input = Rect::from_min_max(inner.min + vec2(78.0, 28.0), pos2(inner.right(), inner.top() + 52.0));
+        ui.put(input, egui::TextEdit::singleline(&mut self.rtss_cli).vertical_align(egui::Align::Center));
+        painter.text(inner.min + vec2(0.0, 60.0), Align2::LEFT_TOP, "Requires RivaTuner Statistics Server + rtss-cli.exe.", regular(13.0), MUTED);
+        painter.text(inner.min + vec2(0.0, 80.0), Align2::LEFT_TOP, "No code is injected into games.", regular(13.0), MUTED);
+    }
+
+    fn show_target(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        self.theme.panel(ui.painter(), rect);
+        let inner = rect.shrink2(vec2(24.0, 20.0));
+        ui.painter().text(inner.min, Align2::LEFT_TOP, "Target game", bold(20.0), WHITE);
+        let buttons = inner.right() - 372.0;
+        let name_area = Rect::from_min_max(inner.min, pos2(buttons - 12.0, inner.top() + 56.0));
+        ui.painter_at(name_area).text(inner.min + vec2(0.0, 34.0), Align2::LEFT_TOP, self.game_name(), regular(14.0), MUTED);
+
+        let button = |x: f32, width: f32| Rect::from_min_size(pos2(buttons + x, inner.top() + 4.0), vec2(width, 40.0));
+        if self.theme.chip(ui, button(0.0, 130.0), "Browse .exe", false).clicked() {
+            self.choose_exe();
+        }
+        let refresh = self.theme.chip(ui, button(140.0, 100.0), "Refresh", false).clicked();
+        let toggle = self.theme.chip(ui, button(250.0, 122.0), "Show all", self.show_all)
+            .on_hover_text("Also list processes without a window").clicked();
+        if toggle {
+            self.show_all = !self.show_all;
+        }
+        if toggle || refresh {
+            self.scan_processes();
+        }
+
+        let list = Rect::from_min_max(pos2(inner.left(), inner.top() + 70.0), inner.max);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
+            ui.set_clip_rect(list.intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical().id_salt("apps").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(14.0, 12.0);
+                    let apps: Vec<(String, PathBuf, String)> = self.processes.iter().map(|a| (
+                        a.name.clone(),
+                        a.path.clone(),
+                        format!("PID {} · {} MB", a.pid, a.memory / (1024 * 1024)),
+                    )).collect();
+                    for (name, path, detail) in apps {
+                        if self.app_tile(ui, &name, &path, &detail) {
+                            self.selected_exe = Some(path);
+                        }
+                    }
+                });
             });
-            let game = self.selected_exe.as_ref().and_then(|p| p.file_name())
-                .map_or("No game selected".into(), |n| n.to_string_lossy().to_string());
-            ui.label(egui::RichText::new(game).color(egui::Color32::GRAY));
-            match &self.live {
-                Ok(Some(s)) => ui.label(egui::RichText::new(format!(
-                    "FPS: {:.0}  |  {:.2} ms  |  {}", s.fps, s.frametime_ms, s.api)).size(20.0)),
-                Ok(None) => ui.label("No frame data yet."),
-                Err(e) => ui.label(e),
-            };
-            ui.label(self.temperature_text());
-            let u = &self.usage;
-            ui.label(format!("CPU {:.0}%  |  GPU {}  |  RAM {:.1} GB", u.cpu,
-                u.gpu.map_or("N/A".into(), |g| format!("{g:.0}%")),
-                u.ram_used as f64 / (1024.0 * 1024.0 * 1024.0)));
-            self.graph(ui, ui.available_height().max(60.0), green);
         });
+    }
+
+    fn show_frametime(&self, ui: &mut egui::Ui, rect: Rect) {
+        self.theme.panel(ui.painter(), rect);
+        let inner = rect.shrink2(vec2(24.0, 20.0));
+        let painter = ui.painter_at(rect);
+        painter.text(inner.min, Align2::LEFT_TOP, "Frametime", bold(20.0), WHITE);
+        if let Ok(Some(s)) = &self.live {
+            painter.text(inner.right_top(), Align2::RIGHT_TOP, format!("{:.2} ms", s.frametime_ms), regular(17.0), MUTED);
+        }
+        // Status message and the sampling note sit under the graph.
+        let status = painter.layout(self.status.clone(), regular(14.0), MINT, inner.width());
+        let status_top = inner.bottom() - status.size().y;
+        painter.galley(pos2(inner.left(), status_top), status, MINT);
+        painter.text(pos2(inner.left(), status_top - 8.0), Align2::LEFT_BOTTOM,
+            "Sampled 10 times a second from RTSS; very short spikes can be missed.", regular(12.0), MUTED);
+        self.graph(&painter, Rect::from_min_max(pos2(inner.left(), inner.top() + 48.0), pos2(inner.right(), status_top - 36.0)));
+    }
+
+    fn show_header(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let logo = Rect::from_min_size(rect.min, vec2(72.0, 72.0));
+        egui::Image::new(&self.theme.logo).paint_at(ui, logo);
+        ui.painter().text(pos2(logo.right() + 16.0, rect.top() + 24.0), Align2::LEFT_CENTER, "FPS Pacer", bold(32.0), WHITE);
+        ui.painter().text(pos2(logo.right() + 18.0, rect.top() + 55.0), Align2::LEFT_CENTER,
+            "Per-game FPS cap, frame pacing by RTSS", regular(15.0), MUTED);
+        let pop = Rect::from_min_size(pos2(rect.right() - 132.0, rect.top() + 14.0), vec2(132.0, 44.0));
+        if self.theme.chip(ui, pop, "Pop out", false).on_hover_text("Small floating window").clicked() {
+            self.set_mini(ui.ctx(), true);
+        }
+        self.pin_button(ui, Rect::from_min_size(pos2(pop.left() - 124.0, pop.top()), vec2(110.0, 44.0)));
+    }
+
+    /// Two columns on a wide window, one scrolling column on a narrow one.
+    fn show_full(&mut self, ui: &mut egui::Ui) {
+        const MARGIN: f32 = 28.0;
+        let view = ui.available_size();
+        let wide = view.x >= 1100.0;
+        let width = view.x - 2.0 * MARGIN;
+        let height = if wide { view.y.max(880.0) } else { 1700.0 };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(view.x, height), Sense::hover());
+            let origin = area.min + vec2(MARGIN, 22.0);
+            self.show_header(ui, Rect::from_min_size(origin, vec2(width, 72.0)));
+            let top = origin.y + 92.0;
+            let bottom = area.bottom() - MARGIN;
+            let block = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+            if wide {
+                let left = (width * 0.39).clamp(500.0, 720.0);
+                let x = origin.x;
+                let hero = bottom - top - (230.0 + 130.0 + 140.0 + 3.0 * GAP);
+                let mut y = top;
+                self.show_hero(ui, block(x, y, left, hero), "LIVE FPS");
+                y += hero + GAP;
+                self.show_limit(ui, block(x, y, left, 230.0));
+                y += 230.0 + GAP;
+                self.show_usage(ui, block(x, y, left, 130.0));
+                y += 130.0 + GAP;
+                self.show_backend(ui, block(x, y, left, 140.0));
+
+                let x = x + left + GAP;
+                let right = width - left - GAP;
+                let target = 430.0;
+                self.show_target(ui, block(x, top, right, target));
+                self.show_frametime(ui, block(x, top + target + GAP, right, bottom - top - target - GAP));
+            } else {
+                let mut y = top;
+                for (i, h) in [260.0, 230.0, 130.0, 430.0, 300.0, 140.0].into_iter().enumerate() {
+                    let rect = block(origin.x, y, width, h);
+                    match i {
+                        0 => self.show_hero(ui, rect, "LIVE FPS"),
+                        1 => self.show_limit(ui, rect),
+                        2 => self.show_usage(ui, rect),
+                        3 => self.show_target(ui, rect),
+                        4 => self.show_frametime(ui, rect),
+                        _ => self.show_backend(ui, rect),
+                    }
+                    y += h + GAP;
+                }
+            }
+        });
+    }
+
+    /// The small floating window: live numbers and graph only.
+    fn show_mini(&mut self, ui: &mut egui::Ui) {
+        let area = ui.max_rect().shrink(16.0);
+        let width = (area.width() - GAP) / 2.0;
+        let pin = Rect::from_min_size(area.min, vec2(width, 44.0));
+        self.pin_button(ui, pin);
+        if self.theme.chip(ui, pin.translate(vec2(width + GAP, 0.0)), "Full window", false).clicked() {
+            self.set_mini(ui.ctx(), false);
+        }
+        let block = |y: f32, h: f32| Rect::from_min_size(pos2(area.left(), area.top() + y), vec2(area.width(), h));
+        self.show_hero(ui, block(58.0, 170.0), &self.game_name());
+        self.show_usage(ui, block(242.0, 108.0));
+        let graph = Rect::from_min_max(pos2(area.left(), area.top() + 364.0), area.max);
+        if graph.height() > 40.0 {
+            self.theme.panel(ui.painter(), graph);
+            self.graph(ui.painter(), graph.shrink(14.0));
+        }
     }
 
     fn sample_usage(&mut self) {
@@ -270,38 +476,17 @@ impl App {
         }
     }
 
-    fn show_usage(&self, ui: &mut egui::Ui, green: egui::Color32) {
-        const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-        let u = &self.usage;
-        let ram = if u.ram_total == 0 { 0.0 } else { u.ram_used as f32 / u.ram_total as f32 };
-        ui.columns(3, |columns| {
-            let cards = [
-                ("CPU", format!("{:.0}%", u.cpu), u.cpu / 100.0),
-                ("GPU", u.gpu.map_or("N/A".into(), |g| format!("{g:.0}%")), u.gpu.unwrap_or(0.0) / 100.0),
-                ("RAM", format!("{:.1} / {:.1} GB", u.ram_used as f64 / GB, u.ram_total as f64 / GB), ram),
-            ];
-            for (column, (title, value, fill)) in columns.iter_mut().zip(cards) {
-                column.group(|ui| {
-                    ui.label(egui::RichText::new(title).color(egui::Color32::GRAY));
-                    ui.label(egui::RichText::new(value).size(18.0).strong());
-                    ui.add(egui::ProgressBar::new(fill.clamp(0.0, 1.0)).desired_height(5.0).fill(green));
-                });
-            }
-        });
-    }
-
-    /// One iOS-style app tile: rounded-square icon with the .exe details underneath.
-    fn app_tile(&mut self, ui: &mut egui::Ui, name: &str, path: &Path, detail: &str, green: egui::Color32) -> bool {
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(112.0, 118.0), egui::Sense::click());
+    /// One app tile: the program's icon on a glass square, with its name underneath.
+    fn app_tile(&mut self, ui: &mut egui::Ui, name: &str, path: &Path, detail: &str) -> bool {
+        let (rect, response) = ui.allocate_exact_size(vec2(118.0, 138.0), Sense::click());
         if !ui.is_rect_visible(rect) {
             return false;
         }
         let selected = self.selected_exe.as_deref() == Some(path);
-        let back = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 38.0), egui::vec2(68.0, 68.0));
-        let fill = if response.hovered() { 72 } else { 55 };
-        ui.painter().rect_filled(back, 18.0, egui::Color32::from_gray(fill));
-        if selected {
-            ui.painter().rect_stroke(back.expand(2.0), 20.0, egui::Stroke::new(2.5_f32, green));
+        let back = Rect::from_min_size(pos2(rect.center().x - 54.0, rect.top()), vec2(108.0, 108.0));
+        self.theme.tile(ui.painter(), back, selected);
+        if response.hovered() {
+            ui.painter().rect_filled(back, 20.0, faint(255, 255, 255, 14));
         }
         // Load icons only for tiles that are on screen.
         let ctx = ui.ctx().clone();
@@ -309,22 +494,19 @@ impl App {
             icons::load(path).map(|image| ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR))
         });
         if let Some(texture) = texture {
-            egui::Image::new(&*texture).rounding(12.0).paint_at(ui, back.shrink(8.0));
+            egui::Image::new(&*texture).rounding(12.0).paint_at(ui, back.shrink(24.0));
         } else {
             let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-            ui.painter().text(back.center(), egui::Align2::CENTER_CENTER, letter,
-                egui::FontId::proportional(28.0), egui::Color32::WHITE);
+            ui.painter().text(back.center(), Align2::CENTER_CENTER, letter, regular(40.0), WHITE);
         }
-        let short = if name.chars().count() > 16 {
-            format!("{}…", name.chars().take(15).collect::<String>())
+        let stem = name.strip_suffix(".exe").unwrap_or(name);
+        let short = if stem.chars().count() > 12 {
+            format!("{}…", stem.chars().take(11).collect::<String>())
         } else {
-            name.to_owned()
+            stem.to_owned()
         };
-        ui.painter().text(egui::pos2(rect.center().x, rect.top() + 80.0), egui::Align2::CENTER_TOP, short,
-            egui::FontId::proportional(13.0), egui::Color32::WHITE);
-        ui.painter().text(egui::pos2(rect.center().x, rect.top() + 98.0), egui::Align2::CENTER_TOP, detail,
-            egui::FontId::proportional(11.0), egui::Color32::GRAY);
-        response.on_hover_text(path.display().to_string()).clicked()
+        ui.painter().text(pos2(rect.center().x, rect.top() + 116.0), Align2::CENTER_TOP, short, regular(14.0), WHITE);
+        response.on_hover_text(format!("{}\n{detail}", path.display())).clicked()
     }
 
     fn choose_exe(&mut self) {
@@ -344,115 +526,13 @@ impl eframe::App for App {
         self.sample_telemetry();
         self.sample_usage();
 
-        let bg = egui::Color32::from_rgb(30, 30, 30);
-        let panel = egui::Color32::from_rgb(39, 39, 39);
-        let green = egui::Color32::from_rgb(38, 190, 130);
-        let mut style = (*ctx.style()).clone();
-        style.visuals.dark_mode = true;
-        style.visuals.panel_fill = bg;
-        style.visuals.window_fill = bg;
-        style.visuals.widgets.inactive.bg_fill = panel;
-        style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(57, 57, 57);
-        style.visuals.selection.bg_fill = green;
-        ctx.set_style(style);
-
-        if self.mini {
-            self.show_mini(ctx, green);
-            ctx.request_repaint_after(Duration::from_millis(100));
-            return;
-        }
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.heading(egui::RichText::new("RECELIX FPS PACER").size(25.0).strong());
-                    ui.label(egui::RichText::new("Simple per-game FPS cap with frame-pacing handled by RTSS.")
-                        .color(egui::Color32::LIGHT_GRAY));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⧉ Pop out").on_hover_text("Small floating window").clicked() {
-                        self.set_mini(ctx, true);
-                    }
-                    if ui.button(if self.pin { "📌 Pinned" } else { "📌 Pin" }).clicked() {
-                        self.pin = !self.pin;
-                        self.send_window_level(ctx);
-                    }
-                });
-            });
-
-            ui.add_space(14.0);
-            ui.group(|ui| {
-                ui.label(egui::RichText::new("TARGET GAME").strong());
-                ui.horizontal(|ui| {
-                    let selected = self.selected_exe.as_ref()
-                        .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
-                        .unwrap_or_else(|| "No game selected".into());
-                    ui.label(selected);
-                    if ui.button("Browse .exe").clicked() { self.choose_exe(); }
-                    let refresh = ui.button("↻").on_hover_text("Refresh app list").clicked();
-                    if ui.checkbox(&mut self.show_all, "Show all processes").changed() || refresh {
-                        self.scan_processes();
-                    }
-                });
-                egui::ScrollArea::vertical().id_salt("apps").max_height(244.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let apps: Vec<(String, PathBuf, String)> = self.processes.iter().map(|a| (
-                            a.name.clone(),
-                            a.path.clone(),
-                            format!("PID {} · {} MB", a.pid, a.memory / (1024 * 1024)),
-                        )).collect();
-                        for (name, path, detail) in apps {
-                            if self.app_tile(ui, &name, &path, &detail, green) {
-                                self.selected_exe = Some(path);
-                            }
-                        }
-                    });
-                });
-            });
-
-            ui.add_space(10.0);
-            ui.group(|ui| {
-                ui.label(egui::RichText::new("FRAME RATE LIMIT").strong());
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.fps_text).desired_width(90.0).font(egui::TextStyle::Heading));
-                    ui.label("FPS");
-                    for v in [30, 60, 90, 120, 144, 165, 240] {
-                        if ui.small_button(v.to_string()).clicked() { self.fps_text = v.to_string(); }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.add_sized([130.0, 38.0], egui::Button::new(egui::RichText::new("APPLY").strong().color(egui::Color32::WHITE).background_color(green))).clicked() {
-                        self.apply();
-                    }
-                    if ui.add_sized([130.0, 38.0], egui::Button::new("DISABLE LIMIT")).clicked() {
-                        self.clear_limit();
-                    }
-                });
-            });
-
-            ui.add_space(10.0);
-            ui.group(|ui| {
-                ui.label(egui::RichText::new("BACKEND").strong());
-                ui.horizontal(|ui| {
-                    ui.label("RTSS CLI:");
-                    ui.add(egui::TextEdit::singleline(&mut self.rtss_cli).desired_width(300.0));
-                });
-                ui.label(egui::RichText::new("Requires RivaTuner Statistics Server + rtss-cli.exe.").color(egui::Color32::GRAY));
-                ui.label(egui::RichText::new("The game profile is updated through RTSS; this app does not inject code into games.")
-                    .color(egui::Color32::GRAY));
-            });
-
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("STATUS").strong());
-            ui.label(&self.status);
-            ui.add_space(8.0);
-            ui.separator();
-            self.show_telemetry(ui, green);
-            ui.add_space(10.0);
-            self.show_usage(ui, green);
-            });
+        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+            self.theme.background(ui.painter(), ui.max_rect());
+            if self.mini {
+                self.show_mini(ui);
+            } else {
+                self.show_full(ui);
+            }
         });
         ctx.request_repaint_after(Duration::from_millis(100));
     }
@@ -461,12 +541,12 @@ impl eframe::App for App {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 800.0])
-            .with_min_inner_size([650.0, 500.0])
-            .with_title("Recelix FPS Pacer")
+            .with_inner_size([1280.0, 860.0])
+            .with_min_inner_size(FULL_MIN)
+            .with_title("FPS Pacer")
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
                 .expect("assets/icon.png is a valid PNG")),
         ..Default::default()
     };
-    eframe::run_native("Recelix FPS Pacer", options, Box::new(|_cc| Ok(Box::<App>::default())))
+    eframe::run_native("FPS Pacer", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }

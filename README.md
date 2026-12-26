@@ -1,4 +1,4 @@
-# Recelix FPS Pacer (Rust)
+# FPS Pacer (Rust)
 
 A Windows desktop GUI prototype for per-game FPS limits. It uses RTSS as the actual frame-limiting backend rather than pretending that a GUI timer can cap another process.
 
