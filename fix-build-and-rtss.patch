@@ -1,0 +1,145 @@
+diff --git a/README.md b/README.md
+index ffb55db..f88fa6f 100644
+--- a/README.md
++++ b/README.md
+@@ -34,7 +34,7 @@ Put `rtss-cli.exe` beside the built app, or add its folder to PATH.
+ The app applies a selected game's profile using:
+ 
+ ```powershell
+-rtss-cli.exe profile:set game.exe FramerateLimit 60
++rtss-cli.exe property:set game.exe FramerateLimit 60
+ ```
+ 
+ To remove the cap, it sets the value to `0`.
+diff --git a/src/main.rs b/src/main.rs
+index d045131..d5e63b3 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,5 +1,7 @@
++mod rtss;
++
+ use eframe::egui;
+-use std::{path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
++use std::{path::PathBuf, time::{Duration, Instant}};
+ use sysinfo::System;
+ 
+ struct App {
+@@ -53,7 +55,7 @@ impl App {
+                 return;
+             }
+         };
+-        let Some(exe) = self.selected_exe.as_ref() else {
++        let Some(exe) = self.selected_exe.clone() else {
+             self.status = "Select a running game or browse to its .exe first.".into();
+             return;
+         };
+@@ -65,39 +67,37 @@ impl App {
+             }
+         };
+ 
+-        // rtss-cli communicates with RTSS and updates the selected application's profile.
+-        let output = Command::new(&self.rtss_cli)
+-            .args(["profile:set", exe_name, "FramerateLimit", &fps.to_string()])
+-            .output();
+-
+-        match output {
+-            Ok(out) if out.status.success() => {
+-                self.status = format!("Applied {fps} FPS to {exe_name}. Keep RTSS running while gaming.");
+-            }
+-            Ok(out) => {
+-                let detail = String::from_utf8_lossy(&out.stderr);
+-                self.status = format!("RTSS command failed ({}). Is RTSS running and rtss-cli installed? {}",
+-                    out.status, detail.trim());
+-            }
+-            Err(e) => {
+-                self.status = format!("Could not launch rtss-cli.exe: {e}. Put it beside this app or add it to PATH.");
+-            }
++        if !self.rtss_running() {
++            self.status = "RTSS is not running. Start RivaTuner Statistics Server first.".into();
++            return;
+         }
++        self.status = match rtss::set_limit(&self.rtss_cli, exe_name, fps) {
++            Ok(()) => format!("Saved {fps} FPS to the RTSS profile for {exe_name}. Keep RTSS running while gaming."),
++            Err(e) => e,
++        };
+     }
+ 
+     fn clear_limit(&mut self) {
+-        let Some(exe) = self.selected_exe.as_ref() else {
++        let Some(exe) = self.selected_exe.clone() else {
+             self.status = "Select a game first.".into();
+             return;
+         };
+         let Some(name) = exe.file_name().and_then(|s| s.to_str()) else { return; };
+-        match Command::new(&self.rtss_cli)
+-            .args(["profile:set", name, "FramerateLimit", "0"])
+-            .output() {
+-            Ok(o) if o.status.success() => self.status = format!("Removed FPS cap for {name}."),
+-            Ok(o) => self.status = format!("RTSS returned an error: {}", String::from_utf8_lossy(&o.stderr)),
+-            Err(e) => self.status = format!("Could not launch rtss-cli.exe: {e}"),
++        // Without RTSS, rtss-cli reads back 0, which would look like a successful disable.
++        if !self.rtss_running() {
++            self.status = "RTSS is not running. Start RivaTuner Statistics Server first.".into();
++            return;
+         }
++        self.status = match rtss::set_limit(&self.rtss_cli, name, 0) {
++            Ok(()) => format!("Removed the per-game FPS cap for {name}."),
++            Err(e) => e,
++        };
++    }
++
++    fn rtss_running(&mut self) -> bool {
++        self.system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
++        self.system.processes().values()
++            .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("RTSS.exe"))
+     }
+ 
+     fn choose_exe(&mut self) {
+@@ -214,7 +214,7 @@ impl eframe::App for App {
+             ui.add_space(8.0);
+             ui.separator();
+             ui.label(egui::RichText::new("Frame-time target reference").strong());
+-            let fps: f32 = self.fps_text.parse().unwrap_or(60.0).max(1.0);
++            let fps: f32 = self.fps_text.trim().parse::<f32>().unwrap_or(60.0).max(1.0);
+             ui.label(format!("{} FPS  ≈  {:.2} ms per frame", fps as u32, 1000.0 / fps));
+             ui.label(egui::RichText::new("Live FPS / frame-time graph is not included in this first build.").italics().color(egui::Color32::GRAY));
+         });
+diff --git a/src/rtss.rs b/src/rtss.rs
+new file mode 100644
+index 0000000..94065e2
+--- /dev/null
++++ b/src/rtss.rs
+@@ -0,0 +1,33 @@
++//! Thin wrapper around rtss-cli.exe (https://github.com/xanderfrangos/rtss-cli).
++//!
++//! rtss-cli exits with code 0 even for unknown commands, and can print "OK"
++//! without having saved anything, so every write is read back.
++
++use std::process::Command;
++
++fn run(cli: &str, args: &[&str]) -> Result<String, String> {
++    let out = Command::new(cli)
++        .args(args)
++        .output()
++        .map_err(|e| format!("Could not launch {cli}: {e}"))?;
++    if !out.status.success() {
++        return Err(format!("{cli} failed ({})", out.status));
++    }
++    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
++}
++
++/// Writes `FramerateLimit` to the game's RTSS profile (0 = no cap) and verifies it.
++pub fn set_limit(cli: &str, exe_name: &str, fps: u32) -> Result<(), String> {
++    let value = fps.to_string();
++    let reply = run(cli, &["property:set", exe_name, "FramerateLimit", &value])?;
++    if reply != "OK" {
++        return Err("rtss-cli did not accept the command.".into());
++    }
++    let saved = run(cli, &["property:get", exe_name, "FramerateLimit"])?;
++    if saved.parse::<u32>() != Ok(fps) {
++        return Err(format!(
++            "RTSS did not save the value (read back \"{saved}\"). Try running this app as administrator."
++        ));
++    }
++    Ok(())
++}
