@@ -1,4 +1,5 @@
 # FPS Pacer (Rust)
+<img width="1919" height="1000" alt="image" src="https://github.com/user-attachments/assets/4b850963-8356-4eba-aa17-a1b338cf8274" />
 
 A Windows desktop GUI prototype for per-game FPS limits. It uses RTSS as the actual frame-limiting backend rather than pretending that a GUI timer can cap another process.
 
