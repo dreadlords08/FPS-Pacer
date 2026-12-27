@@ -74,7 +74,7 @@ impl App {
 
         if !self.mini {
             ui.painter().text(pos2(bar.left() + 158.0, y), Align2::LEFT_CENTER,
-                "Per-game FPS cap, frame pacing by RTSS", regular(13.0), MUTED);
+                "Per-game FPS cap, built-in frame pacing", regular(13.0), MUTED);
             // The selected game, centred in the bar.
             if let Some(name) = self.game_name() {
                 let space = Rect::from_x_y_ranges(bar.left() + 440.0..=pin.left() - 16.0, y - 15.0..=y + 15.0);

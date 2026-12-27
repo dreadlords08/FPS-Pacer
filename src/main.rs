@@ -3,11 +3,11 @@
 
 mod icons;
 mod limits;
-mod rtss;
+mod pacer;
+mod shared;
+mod shm;
 mod titlebar;
 mod view;
-mod shm;
-mod telemetry;
 mod temps;
 mod theme;
 mod usage;
@@ -32,7 +32,6 @@ struct Running {
 struct App {
     theme: Theme,
     selected_exe: Option<PathBuf>,
-    rtss_cli: String,
     status: String,
     limits: limits::Limits,
     last_scan: Instant,
@@ -47,7 +46,7 @@ struct App {
     mini: bool,
     /// Full window size, maximized state and pin state, restored when leaving pop-out.
     before_mini: (egui::Vec2, bool, bool),
-    live: Result<Option<telemetry::Sample>, String>,
+    live: Result<Option<pacer::Sample>, String>,
     history: VecDeque<f32>,
     monitored: Option<PathBuf>,
     last_sample: Instant,
@@ -59,7 +58,6 @@ impl App {
         Self {
             theme: Theme::new(ctx),
             selected_exe: None,
-            rtss_cli: "rtss-cli.exe".into(),
             status: String::new(),
             limits: limits::Limits::default(),
             last_scan: Instant::now() - Duration::from_secs(5),
@@ -106,10 +104,21 @@ impl App {
         self.processes = found;
     }
 
-    fn rtss_running(&mut self) -> bool {
-        self.system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        self.system.processes().values()
-            .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("RTSS.exe"))
+    pub(crate) fn pids_of(&self, exe_name: &str) -> Vec<u32> {
+        self.system.processes().iter()
+            .filter(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case(exe_name))
+            .map(|(pid, _)| pid.as_u32())
+            .collect()
+    }
+
+    /// Re-hooks games that were restarted after a limit was applied.
+    fn reinject(&self) {
+        #[cfg(windows)]
+        for name in self.limits.applied.keys() {
+            for pid in self.pids_of(name) {
+                let _ = pacer::inject(pid);
+            }
+        }
     }
 
     fn sample_telemetry(&mut self) {
@@ -123,7 +132,7 @@ impl App {
         self.last_sample = Instant::now();
         // With no game selected the empty name matches nothing, but still tells us whether RTSS is there.
         let name = self.monitored.as_ref().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("");
-        self.live = telemetry::read(name);
+        self.live = Ok(pacer::read(name));
         if let Ok(Some(sample)) = &self.live {
             self.history.push_back(sample.frametime_ms);
             if self.history.len() > 200 {
@@ -188,6 +197,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.last_scan.elapsed() > Duration::from_secs(3) {
             self.scan_processes();
+            self.reinject();
             self.last_scan = Instant::now();
         }
 

@@ -1,13 +1,13 @@
 //! Applying FPS limits, for the selected game or for any app tile, and the typing suggestions.
 
 use crate::theme::bold;
-use crate::{rtss, App};
+use crate::{pacer, App};
 use eframe::egui::{self, pos2, vec2, Rect};
 use std::{collections::HashMap, path::Path};
 
 const PRESETS: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
 
-/// What was set or typed during this run. RTSS keeps the real values in its profiles.
+/// What was set or typed during this run. Limits are not saved after the app closes.
 #[derive(Default)]
 pub struct Limits {
     /// Limit saved per exe name (lower case).
@@ -19,7 +19,7 @@ pub struct Limits {
 }
 
 impl App {
-    /// Saves a limit to the exe's RTSS profile; 0 removes it.
+    /// Applies a limit to a running game; 0 removes it.
     pub(crate) fn set_limit_for(&mut self, exe: &Path, fps: u32) {
         let Some(name) = exe.file_name().and_then(|s| s.to_str()) else {
             self.status = "Could not read the selected executable name.".into();
@@ -29,20 +29,16 @@ impl App {
             self.status = "Enter a whole-number FPS target from 10 to 1000.".into();
             return;
         }
-        // Without RTSS, rtss-cli reads back 0, which would look like a successful disable.
-        if !self.rtss_running() {
-            self.status = "RTSS is not running. Start RivaTuner Statistics Server first.".into();
-            return;
-        }
         let stem = name.strip_suffix(".exe").unwrap_or(name);
-        match rtss::set_limit(&self.rtss_cli, name, fps) {
+        let pids = self.pids_of(name);
+        match pacer::set_limit(name, &pids, fps) {
             Ok(()) if fps == 0 => {
                 self.limits.applied.remove(&name.to_lowercase());
                 self.status = format!("Removed the FPS cap for {stem}.");
             }
             Ok(()) => {
                 self.limits.applied.insert(name.to_lowercase(), fps);
-                self.status = format!("Saved {fps} FPS for {stem}. Keep RTSS running while gaming.");
+                self.status = format!("Applied {fps} FPS to {stem}. Keep this app open to re-apply after a game restart.");
             }
             Err(e) => self.status = e,
         }

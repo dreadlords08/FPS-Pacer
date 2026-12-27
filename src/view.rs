@@ -116,8 +116,8 @@ impl App {
 
         // Reading RTSS shared memory worked, so RTSS is there even if no game is drawing yet.
         let (badge, color) = match &self.live {
-            Ok(_) => ("RTSS Connected", MINT),
-            Err(_) => ("RTSS not connected", egui::Color32::from_rgb(240, 180, 120)),
+            Ok(_) => ("Limiter ready", MINT),
+            Err(_) => ("Limiter unavailable", egui::Color32::from_rgb(240, 180, 120)),
         };
         let badge = if self.live.is_ok() && inner.width() > 300.0 { format!("Ready — {badge}") } else { badge.into() };
         let text = painter.layout_no_wrap(badge, regular(10.0), color);
