@@ -58,7 +58,6 @@ pub struct Theme {
     tile_hover_glow: TextureHandle,
     chip: TextureHandle,
     chip_active: TextureHandle,
-    chip_hover_glow: TextureHandle,
     button_apply: TextureHandle,
     button_apply_hover_glow: TextureHandle,
     button_secondary: TextureHandle,
@@ -123,7 +122,6 @@ impl Theme {
             tile_hover_glow: texture!(ctx, "../assets/ui/tile_hover_glow.png"),
             chip: texture!(ctx, "../assets/ui/chip.png"),
             chip_active: texture!(ctx, "../assets/ui/chip_active.png"),
-            chip_hover_glow: texture!(ctx, "../assets/ui/chip_hover_glow.png"),
             button_apply: texture!(ctx, "../assets/ui/button_apply.png"),
             button_apply_hover_glow: texture!(ctx, "../assets/ui/button_apply_hover_glow.png"),
             button_secondary: texture!(ctx, "../assets/ui/button_secondary.png"),
@@ -193,18 +191,6 @@ impl Theme {
         }
         let hover = Self::hover(ui, &response);
         (response, hover)
-    }
-
-    /// Small button used for the presets; grows and glows under the cursor.
-    pub fn chip(&self, ui: &mut egui::Ui, rect: Rect, label: &str, active: bool) -> egui::Response {
-        let (response, hover) = Self::clickable(ui, rect, label);
-        let rect = rect.expand(hover * 1.5);
-        glow(ui.painter(), &self.chip_hover_glow, rect, hover);
-        let texture = if active { &self.chip_active } else { &self.chip };
-        nine_slice(ui.painter(), texture, rect, 12.0, 10.0);
-        let color = if active && hover < 0.5 { INK } else { WHITE };
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(13.0), color);
-        response
     }
 
     /// Plain secondary button.

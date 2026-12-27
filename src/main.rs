@@ -31,7 +31,6 @@ struct Running {
 
 struct App {
     theme: Theme,
-    fps_text: String,
     selected_exe: Option<PathBuf>,
     rtss_cli: String,
     status: String,
@@ -59,10 +58,9 @@ impl App {
         theme::install(ctx);
         Self {
             theme: Theme::new(ctx),
-            fps_text: "60".into(),
             selected_exe: None,
             rtss_cli: "rtss-cli.exe".into(),
-            status: "Pick a game, then apply a limit.".into(),
+            status: String::new(),
             limits: limits::Limits::default(),
             last_scan: Instant::now() - Duration::from_secs(5),
             processes: Vec::new(),

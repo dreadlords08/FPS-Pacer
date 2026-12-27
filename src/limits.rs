@@ -49,26 +49,6 @@ impl App {
         self.limits.drafts.remove(&name.to_lowercase());
     }
 
-    /// The Apply button: the preset or custom value, for the selected game.
-    pub(crate) fn apply(&mut self) {
-        let Ok(fps) = self.fps_text.trim().parse::<u32>() else {
-            self.status = "Enter a whole-number FPS target from 10 to 1000.".into();
-            return;
-        };
-        match self.selected_exe.clone() {
-            Some(_) if fps == 0 => self.status = "Use Disable limit to remove the cap.".into(),
-            Some(exe) => self.set_limit_for(&exe, fps),
-            None => self.status = "Select a running game or browse to its .exe first.".into(),
-        }
-    }
-
-    pub(crate) fn clear_limit(&mut self) {
-        match self.selected_exe.clone() {
-            Some(exe) => self.set_limit_for(&exe, 0),
-            None => self.status = "Select a game first.".into(),
-        }
-    }
-
     /// A number box that lists common FPS values beside it while it is being used.
     /// Returns the response and the suggestion that was clicked, if any.
     pub(crate) fn fps_box(&mut self, ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &mut String)

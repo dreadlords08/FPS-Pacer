@@ -8,10 +8,31 @@ use std::path::{Path, PathBuf};
 const MARGIN: f32 = 22.0;
 const GAP: f32 = 16.0;
 const USAGE_HEIGHT: f32 = 76.0;
-const LIMIT_HEIGHT: f32 = 126.0;
-const TILE: egui::Vec2 = egui::Vec2 { x: 138.0, y: 95.0 };
-/// Tile, name and FPS box.
-const CELL: egui::Vec2 = egui::Vec2 { x: 138.0, y: 152.0 };
+const CARD_GAP: f32 = 14.0;
+const CARD_MIN: egui::Vec2 = egui::Vec2 { x: 150.0, y: 164.0 };
+const CARD_MAX_HEIGHT: f32 = 460.0;
+
+/// Columns and card size that make `count` cards fill `space`; the list scrolls if they cannot.
+fn grid(space: egui::Vec2, count: usize) -> (usize, egui::Vec2) {
+    let most = (((space.x + CARD_GAP) / (CARD_MIN.x + CARD_GAP)) as usize).max(1);
+    let card = |columns: usize| {
+        let rows = count.max(1).div_ceil(columns) as f32;
+        vec2(
+            (space.x - CARD_GAP * (columns - 1) as f32) / columns as f32,
+            (space.y - CARD_GAP * (rows - 1.0)) / rows,
+        )
+    };
+    // Prefer everything visible with cards a bit taller than wide; fewer empty cells breaks ties.
+    let score = |columns: usize| {
+        let size = card(columns);
+        let empty = count.max(1).div_ceil(columns) * columns - count.max(1);
+        let scroll = if size.y < CARD_MIN.y { 100.0 } else { 0.0 };
+        scroll + (size.y / size.x - 1.15).abs() + empty as f32 * 0.08
+    };
+    let columns = (1..=most).min_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(1);
+    let size = card(columns);
+    (columns, vec2(size.x, size.y.clamp(CARD_MIN.y, CARD_MAX_HEIGHT)))
+}
 
 impl App {
     pub(crate) fn show_full(&mut self, ui: &mut egui::Ui, area: Rect) {
@@ -24,11 +45,9 @@ impl App {
         let columns_bottom = usage.top() - GAP;
         let fps = Rect::from_min_max(pos2(inner.right() - side, inner.top()), pos2(inner.right(), columns_bottom));
         let left_right = fps.left() - GAP;
-        let limit = Rect::from_min_max(pos2(inner.left(), columns_bottom - LIMIT_HEIGHT), pos2(left_right, columns_bottom));
-        let target = Rect::from_min_max(inner.min, pos2(left_right, limit.top() - GAP));
+        let target = Rect::from_min_max(inner.min, pos2(left_right, columns_bottom));
 
         self.show_target(ui, target);
-        self.show_limit(ui, limit);
         self.show_live(ui, fps);
         self.show_usage(ui, usage);
     }
@@ -177,47 +196,6 @@ impl App {
         }
     }
 
-    fn show_limit(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        self.theme.panel(ui.painter(), rect);
-        let inner = rect.shrink2(vec2(20.0, 16.0));
-        ui.painter().text(pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, "Frame rate limit", bold(15.0), WHITE);
-
-        let input = Rect::from_min_size(pos2(inner.right() - 88.0, inner.top()), vec2(88.0, 28.0));
-        let mut text = std::mem::take(&mut self.fps_text);
-        let (_, picked) = self.fps_box(ui, input, egui::Id::new("custom_fps"), &mut text);
-        self.fps_text = picked.map_or(text, |v| v.to_string());
-        ui.painter().text(pos2(input.left() - 10.0, input.center().y), Align2::RIGHT_CENTER, "Custom FPS:", regular(13.0), MUTED);
-
-        // Result of the last action, between the heading and the custom box.
-        let space = Rect::from_min_max(pos2(inner.left() + 150.0, inner.top()), pos2(input.left() - 110.0, inner.top() + 28.0));
-        if space.width() > 60.0 {
-            let mut job = egui::text::LayoutJob::simple_singleline(self.status.clone(), regular(12.0), MINT);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(space.width());
-            let status = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(space.left(), space.center().y - status.size().y / 2.0), status, MINT);
-            ui.interact(space, ui.id().with("status"), Sense::hover()).on_hover_text(&self.status);
-        }
-
-        const PRESETS: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
-        let action = (inner.width() * 0.2).clamp(104.0, 153.0);
-        let width = ((inner.width() - action * 2.0 - 10.0 - 20.0 - 6.0 * 7.0) / 7.0).min(52.0);
-        let row = inner.bottom() - 38.0;
-        for (i, v) in PRESETS.into_iter().enumerate() {
-            let chip = Rect::from_min_size(pos2(inner.left() + i as f32 * (width + 7.0), row), vec2(width, 38.0));
-            if self.theme.chip(ui, chip, &v.to_string(), self.fps_text == v.to_string()).clicked() {
-                self.fps_text = v.to_string();
-            }
-        }
-        let disable = Rect::from_min_size(pos2(inner.right() - action, row), vec2(action, 38.0));
-        let apply = disable.translate(vec2(-action - 10.0, 0.0));
-        if self.theme.apply_button(ui, apply, "APPLY").clicked() {
-            self.apply();
-        }
-        if self.theme.button(ui, disable, "DISABLE LIMIT").clicked() {
-            self.clear_limit();
-        }
-    }
-
     fn show_target(&mut self, ui: &mut egui::Ui, rect: Rect) {
         self.theme.panel(ui.painter(), rect);
         let inner = rect.shrink2(vec2(20.0, 18.0));
@@ -231,8 +209,20 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width(show_all.left() - inner.left() - 16.0);
         let heading = ui.painter().layout_job(job);
         ui.painter().galley(pos2(inner.left(), inner.top()), heading, WHITE);
-        ui.painter().text(pos2(inner.left(), inner.top() + 40.0), Align2::LEFT_CENTER,
-            "Type FPS under an app and press Enter (0 removes the cap)", regular(12.0), MUTED);
+        // The result of the last action, or a hint before there is one.
+        let (line, color) = if self.status.is_empty() {
+            ("Pick or type an FPS on an app, then press Apply".to_string(), MUTED)
+        } else if self.status.starts_with("Saved") || self.status.starts_with("Removed") {
+            (self.status.clone(), MINT)
+        } else {
+            (self.status.clone(), egui::Color32::from_rgb(240, 180, 120))
+        };
+        let space = Rect::from_min_max(pos2(inner.left(), inner.top() + 38.0), pos2(inner.right(), inner.top() + 56.0));
+        let mut job = egui::text::LayoutJob::simple_singleline(line.clone(), regular(12.0), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(space.width());
+        let text = ui.painter().layout_job(job);
+        ui.painter().galley(space.min, text, color);
+        ui.interact(space, ui.id().with("status"), Sense::hover()).on_hover_text(line);
 
         if self.theme.button(ui, browse, "Browse .exe").clicked() {
             self.choose_exe();
@@ -247,8 +237,8 @@ impl App {
             self.scan_processes();
         }
 
-        // Extra room around the grid so the glow of the outer tiles is not cut off.
-        let list = Rect::from_min_max(pos2(rect.left() + 4.0, inner.top() + 54.0), rect.max - vec2(4.0, 8.0));
+        // Extra room around the grid so the glow of the outer cards is not cut off.
+        let list = Rect::from_min_max(pos2(rect.left() + 4.0, inner.top() + 58.0), rect.max - vec2(4.0, 6.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list);
             egui::ScrollArea::vertical().id_salt("apps").auto_shrink([false, false]).show(ui, |ui| {
@@ -257,66 +247,100 @@ impl App {
                     a.path.clone(),
                     format!("PID {} · {} MB", a.pid, a.memory / (1024 * 1024)),
                 )).collect();
-                let columns = (((inner.width() + 14.0) / (CELL.x + 14.0)) as usize).max(1);
-                let step = vec2((inner.width() - CELL.x) / (columns.max(2) - 1) as f32, CELL.y + 12.0);
-                let height = apps.len().div_ceil(columns) as f32 * step.y + 16.0;
-                let (space, _) = ui.allocate_exact_size(vec2(list.width(), height), Sense::hover());
-                let origin = pos2(inner.left(), space.top() + 12.0);
+                let room = vec2(inner.width(), inner.bottom() - list.top() - 16.0);
+                let (columns, size) = grid(room, apps.len());
+                let count = apps.len();
+                let rows = count.div_ceil(columns) as f32;
+                let (space, _) = ui.allocate_exact_size(vec2(list.width(), rows * (size.y + CARD_GAP) + 6.0), Sense::hover());
+                let origin = pos2(inner.left(), space.top() + 8.0);
                 for (i, (name, path, detail)) in apps.into_iter().enumerate() {
-                    let at = origin + vec2((i % columns) as f32 * step.x, (i / columns) as f32 * step.y);
-                    self.app_tile(ui, Rect::from_min_size(at, CELL), &name, &path, &detail);
+                    // The last row's cards widen to fill it, so the grid has no holes.
+                    let row = i / columns;
+                    let in_row = (count - row * columns).min(columns);
+                    let width = (room.x - CARD_GAP * (in_row - 1) as f32) / in_row as f32;
+                    let at = origin + vec2((i % columns) as f32 * (width + CARD_GAP), row as f32 * (size.y + CARD_GAP));
+                    ui.push_id(&path, |ui| self.app_card(ui, Rect::from_min_size(at, vec2(width, size.y)), &name, &path, &detail));
                 }
             });
         });
     }
 
-    /// One app: icon tile, name, and its own FPS box.
-    fn app_tile(&mut self, ui: &mut egui::Ui, cell: Rect, name: &str, path: &Path, detail: &str) {
-        if !ui.is_rect_visible(cell) {
+    /// One app: icon, name, its own FPS box, and Apply / Disable once there is something to do.
+    fn app_card(&mut self, ui: &mut egui::Ui, card: Rect, name: &str, path: &Path, detail: &str) {
+        if !ui.is_rect_visible(card) {
             return;
         }
-        let back = Rect::from_min_size(cell.min, TILE);
-        let response = ui.interact(back, ui.id().with(("tile", path)), Sense::click());
-        let hover = Theme::hover(ui, &response);
+        let response = ui.interact(card, ui.id().with("card"), Sense::click());
+        // Stay lit while the pointer is on the box or buttons inside the card.
+        let over = ui.rect_contains_pointer(card);
+        let hover = ui.ctx().animate_bool_with_time(response.id.with("hover"), over, 0.18);
         let selected = self.selected_exe.as_deref() == Some(path);
-        let grown = Rect::from_center_size(back.center(), back.size() * (1.0 + 0.04 * hover));
-        self.theme.tile(ui.painter(), grown, selected, hover);
+        self.theme.tile(ui.painter(), card, selected, hover);
 
-        // Load icons only for tiles that are on screen.
+        // Load icons only for cards that are on screen.
         let ctx = ui.ctx().clone();
         let texture = self.icons.entry(path.to_path_buf()).or_insert_with(|| {
             icons::load(path).map(|image| ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR))
         });
-        let icon = Rect::from_center_size(back.center(), vec2(52.0, 52.0) * (1.0 + 0.08 * hover));
+        // Icon, name, FPS box and buttons form one block in the middle of the card.
+        let icon_size = (card.height() - 124.0).clamp(36.0, 96.0);
+        let top = card.center().y - (icon_size + 100.0) / 2.0;
+        let name_y = top + icon_size + 19.0;
+        let field_top = name_y + 15.0;
+        let buttons_top = field_top + 34.0;
+        let icon = Rect::from_center_size(
+            pos2(card.center().x, top + icon_size / 2.0),
+            vec2(icon_size, icon_size) * (1.0 + 0.08 * hover),
+        );
         if let Some(texture) = texture {
             egui::Image::new(&*texture).rounding(10.0).paint_at(ui, icon);
         } else {
             let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-            ui.painter().text(back.center(), Align2::CENTER_CENTER, letter, regular(30.0), WHITE);
+            ui.painter().text(icon.center(), Align2::CENTER_CENTER, letter, regular(icon_size * 0.6), WHITE);
         }
 
         let stem = name.strip_suffix(".exe").unwrap_or(name);
         let mut job = egui::text::LayoutJob::simple_singleline(stem.into(), regular(13.0), WHITE);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(CELL.x);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(card.width() - 16.0);
         let label = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(cell.center().x - label.size().x / 2.0, cell.top() + TILE.y + 6.0), label, WHITE);
+        ui.painter().galley(pos2(card.center().x - label.size().x / 2.0, name_y - label.size().y / 2.0), label, WHITE);
 
         let key = name.to_lowercase();
         let applied = self.limits.applied.get(&key).copied();
         let mut text = self.limits.drafts.get(&key).cloned()
             .unwrap_or_else(|| applied.map(|v| v.to_string()).unwrap_or_default());
-        let field = Rect::from_min_size(pos2(cell.center().x - 34.0, cell.bottom() - 24.0), vec2(68.0, 24.0));
+        let field = Rect::from_min_size(pos2(card.center().x - 38.0, field_top), vec2(76.0, 26.0));
         let (input, picked) = self.fps_box(ui, field, egui::Id::new(("fps", path)), &mut text);
-        if applied.is_some() {
+        if let Some(v) = picked {
+            text = v.to_string();
+        }
+        if input.changed() || picked.is_some() {
+            self.limits.drafts.insert(key, text.clone());
+            self.selected_exe = Some(path.to_path_buf());
+        }
+        let typed = text.parse::<u32>().ok();
+        if typed.is_some() && typed == applied {
             ui.painter().rect_stroke(field, 4.0, egui::Stroke::new(1.0_f32, MINT));
         }
-        if input.changed() {
-            self.limits.drafts.insert(key.clone(), text.clone());
-        }
         let entered = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let typed = if entered { text.parse().ok() } else { None };
+        let mut request = if entered { typed } else { None };
 
-        if let Some(fps) = picked.or(typed) {
+        // Disable is also offered on the selected app, for limits saved in an earlier run.
+        if !text.is_empty() || applied.is_some() || selected {
+            let width = ((card.width() - 22.0) / 2.0).min(84.0);
+            let apply = Rect::from_min_size(pos2(card.center().x - width - 3.0, buttons_top), vec2(width, 28.0));
+            if self.theme.apply_button(ui, apply, "APPLY").clicked() {
+                match typed {
+                    Some(0) | None => self.status = format!("Type an FPS for {stem} first."),
+                    Some(fps) => request = Some(fps),
+                }
+            }
+            if self.theme.button(ui, apply.translate(vec2(width + 6.0, 0.0)), "DISABLE").clicked() {
+                request = Some(0);
+            }
+        }
+
+        if let Some(fps) = request {
             self.selected_exe = Some(path.to_path_buf());
             self.set_limit_for(path, fps);
         } else if response.on_hover_text(format!("{}\n{detail}", path.display())).clicked() {
