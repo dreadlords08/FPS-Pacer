@@ -6,6 +6,10 @@ pub const WHITE: Color32 = Color32::WHITE;
 pub const MUTED: Color32 = Color32::from_rgb(178, 176, 205);
 pub const CYAN: Color32 = Color32::from_rgb(64, 214, 232);
 pub const MINT: Color32 = Color32::from_rgb(134, 232, 190);
+pub const VIOLET: Color32 = Color32::from_rgb(139, 124, 246);
+pub const INK: Color32 = Color32::from_rgb(24, 22, 34);
+/// How far the glow images reach outside the thing they surround.
+const GLOW: f32 = 24.0;
 
 /// A see-through colour that is as faint as its numbers say. egui's `*_alpha` and
 /// `from_rgba_unmultiplied` helpers convert in linear space and come out much brighter.
@@ -16,7 +20,6 @@ pub fn faint(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 
 pub fn regular(size: f32) -> FontId { FontId::new(size, FontFamily::Proportional) }
 pub fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
-pub fn light(size: f32) -> FontId { FontId::new(size, FontFamily::Name("light".into())) }
 
 /// Call once at startup.
 pub fn install(ctx: &egui::Context) {
@@ -26,7 +29,6 @@ pub fn install(ctx: &egui::Context) {
     for (name, family, data) in [
         ("poppins", FontFamily::Proportional, &include_bytes!("../assets/fonts/Poppins-Regular.ttf")[..]),
         ("poppins-bold", FontFamily::Name("bold".into()), &include_bytes!("../assets/fonts/Poppins-SemiBold.ttf")[..]),
-        ("poppins-light", FontFamily::Name("light".into()), &include_bytes!("../assets/fonts/Poppins-Light.ttf")[..]),
     ] {
         fonts.font_data.insert(name.into(), egui::FontData::from_static(data));
         let mut list = vec![name.to_string()];
@@ -36,10 +38,10 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(36, 35, 64);
-    visuals.window_fill = visuals.panel_fill;
-    visuals.extreme_bg_color = Color32::from_black_alpha(70);
-    visuals.selection.bg_fill = Color32::from_rgb(150, 112, 214);
+    visuals.panel_fill = INK;
+    visuals.window_fill = Color32::from_rgb(44, 42, 62);
+    visuals.extreme_bg_color = Color32::from_rgb(17, 15, 25);
+    visuals.selection.bg_fill = VIOLET;
     visuals.selection.stroke.color = WHITE;
     ctx.set_visuals(visuals);
 }
@@ -48,23 +50,37 @@ pub struct Theme {
     pub logo: TextureHandle,
     background: TextureHandle,
     panel: TextureHandle,
-    hero: TextureHandle,
+    panel_fps: TextureHandle,
+    panel_graph: TextureHandle,
+    panel_graph_hover_glow: TextureHandle,
     tile: TextureHandle,
     tile_selected: TextureHandle,
+    tile_hover_glow: TextureHandle,
     chip: TextureHandle,
     chip_active: TextureHandle,
-    button_primary: TextureHandle,
+    chip_hover_glow: TextureHandle,
+    button_apply: TextureHandle,
+    button_apply_hover_glow: TextureHandle,
     button_secondary: TextureHandle,
+    apply_iridescent_strip: TextureHandle,
+    status_banner: TextureHandle,
+    tooltip: TextureHandle,
+    checkbox: TextureHandle,
+    icon_pin: TextureHandle,
+    icon_popout: TextureHandle,
     bar_track: TextureHandle,
     bar_fill: TextureHandle,
 }
 
 macro_rules! texture {
-    ($ctx:expr, $path:literal) => {{
+    ($ctx:expr, $path:literal) => {
+        texture!($ctx, $path, egui::TextureOptions::LINEAR)
+    };
+    ($ctx:expr, $path:literal, $options:expr) => {{
         let png = eframe::icon_data::from_png_bytes(include_bytes!($path)).expect(concat!($path, " is a valid PNG"));
         let pixels = png.rgba.chunks_exact(4).map(|p| faint(p[0], p[1], p[2], p[3])).collect();
         let image = egui::ColorImage { size: [png.width as usize, png.height as usize], pixels };
-        $ctx.load_texture($path, image, egui::TextureOptions::LINEAR)
+        $ctx.load_texture($path, image, $options)
     }};
 }
 
@@ -95,91 +111,169 @@ impl Theme {
     pub fn new(ctx: &egui::Context) -> Self {
         Self {
             logo: texture!(ctx, "../assets/icon.png"),
+            // Repeats sideways so it can scroll forever under the Apply button.
+            apply_iridescent_strip: texture!(ctx, "../assets/ui/apply_iridescent_strip.png", egui::TextureOptions::LINEAR_REPEAT),
             background: texture!(ctx, "../assets/ui/background.png"),
             panel: texture!(ctx, "../assets/ui/panel.png"),
-            hero: texture!(ctx, "../assets/ui/panel_hero.png"),
+            panel_fps: texture!(ctx, "../assets/ui/panel_fps.png"),
+            panel_graph: texture!(ctx, "../assets/ui/panel_graph.png"),
+            panel_graph_hover_glow: texture!(ctx, "../assets/ui/panel_graph_hover_glow.png"),
             tile: texture!(ctx, "../assets/ui/tile.png"),
             tile_selected: texture!(ctx, "../assets/ui/tile_selected.png"),
+            tile_hover_glow: texture!(ctx, "../assets/ui/tile_hover_glow.png"),
             chip: texture!(ctx, "../assets/ui/chip.png"),
             chip_active: texture!(ctx, "../assets/ui/chip_active.png"),
-            button_primary: texture!(ctx, "../assets/ui/button_primary.png"),
+            chip_hover_glow: texture!(ctx, "../assets/ui/chip_hover_glow.png"),
+            button_apply: texture!(ctx, "../assets/ui/button_apply.png"),
+            button_apply_hover_glow: texture!(ctx, "../assets/ui/button_apply_hover_glow.png"),
             button_secondary: texture!(ctx, "../assets/ui/button_secondary.png"),
+            status_banner: texture!(ctx, "../assets/ui/status_banner.png"),
+            tooltip: texture!(ctx, "../assets/ui/tooltip.png"),
+            checkbox: texture!(ctx, "../assets/ui/checkbox.png"),
+            icon_pin: texture!(ctx, "../assets/ui/icon_pin.png"),
+            icon_popout: texture!(ctx, "../assets/ui/icon_popout.png"),
             bar_track: texture!(ctx, "../assets/ui/bar_track.png"),
             bar_fill: texture!(ctx, "../assets/ui/bar_fill.png"),
         }
     }
 
     pub fn background(&self, painter: &egui::Painter, rect: Rect) {
-        painter.image(self.background.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), WHITE);
+        image(painter, &self.background, rect);
     }
 
     pub fn panel(&self, painter: &egui::Painter, rect: Rect) {
-        nine_slice(painter, &self.panel, rect, 32.0, 24.0);
+        nine_slice(painter, &self.panel, rect, 20.0, 20.0);
     }
 
-    /// The big gradient card with two soft waves along the bottom.
-    pub fn hero(&self, painter: &egui::Painter, rect: Rect) {
-        nine_slice(painter, &self.hero, rect, 32.0, 26.0);
-        let inner = rect.shrink(2.0);
-        for (level, height, phase, alpha) in [(0.24, 0.09, 0.4_f32, 22), (0.15, 0.07, 3.4, 30)] {
-            let mut mesh = egui::Mesh::default();
-            let color = faint(255, 255, 255, alpha);
-            const STEPS: u32 = 64;
-            for i in 0..=STEPS {
-                let t = i as f32 / STEPS as f32;
-                let x = inner.left() + t * inner.width();
-                let wave = (t * std::f32::consts::TAU * 1.3 + phase).sin() * height;
-                let y = inner.bottom() - (level + wave) * inner.height();
-                // Follow the rounded bottom corners of the card.
-                let edge = (x - inner.left()).min(inner.right() - x).clamp(0.0, 24.0);
-                let bottom = inner.bottom() - (24.0 - (24.0_f32.powi(2) - (24.0 - edge).powi(2)).sqrt());
-                mesh.colored_vertex(pos2(x, y.min(bottom)), color);
-                mesh.colored_vertex(pos2(x, bottom), color);
-                if i > 0 {
-                    let v = i * 2;
-                    mesh.add_triangle(v - 2, v - 1, v);
-                    mesh.add_triangle(v - 1, v + 1, v);
-                }
-            }
-            painter.add(mesh);
+    pub fn panel_fps(&self, painter: &egui::Painter, rect: Rect) {
+        nine_slice(painter, &self.panel_fps, rect, 20.0, 20.0);
+    }
+
+    /// The frametime card; `hover` (0 to 1) fades its glow in.
+    pub fn panel_graph(&self, painter: &egui::Painter, rect: Rect, hover: f32) {
+        nine_slice(painter, &self.panel_graph, rect, 18.0, 18.0);
+        glow(painter, &self.panel_graph_hover_glow, rect, hover);
+    }
+
+    pub fn tile(&self, painter: &egui::Painter, rect: Rect, selected: bool, hover: f32) {
+        if selected {
+            nine_slice(painter, &self.tile_selected, rect.expand(GLOW), GLOW + 18.0, GLOW + 18.0);
+        } else {
+            nine_slice(painter, &self.tile, rect, 18.0, 18.0);
+            glow(painter, &self.tile_hover_glow, rect, hover);
         }
     }
 
-    pub fn tile(&self, painter: &egui::Painter, rect: Rect, selected: bool) {
-        let texture = if selected { &self.tile_selected } else { &self.tile };
-        nine_slice(painter, texture, rect, 32.0, 20.0);
+    pub fn banner(&self, painter: &egui::Painter, rect: Rect) {
+        nine_slice(painter, &self.status_banner, rect, 8.0, 8.0);
+    }
+
+    pub fn tooltip(&self, painter: &egui::Painter, rect: Rect) {
+        nine_slice(painter, &self.tooltip, rect, 14.0, 12.0);
     }
 
     pub fn bar(&self, painter: &egui::Painter, rect: Rect, fraction: f32) {
-        nine_slice(painter, &self.bar_track, rect, 5.0, rect.height() / 2.0);
+        nine_slice(painter, &self.bar_track, rect, 4.0, rect.height() / 2.0);
         let width = rect.width() * fraction.clamp(0.0, 1.0);
         if width >= 1.0 {
             let fill = Rect::from_min_size(rect.min, vec2(width.max(rect.height()), rect.height()));
-            nine_slice(painter, &self.bar_fill, fill, 5.0, rect.height() / 2.0);
+            nine_slice(painter, &self.bar_fill, fill, 4.0, rect.height() / 2.0);
         }
     }
 
-    fn button(&self, ui: &mut egui::Ui, rect: Rect, label: &str, font: FontId, texture: &TextureHandle) -> egui::Response {
-        let response = ui.interact(rect, ui.id().with(("button", label)), Sense::click());
-        let source = texture.size()[1] as f32 / 2.0;
-        nine_slice(ui.painter(), texture, rect, source, rect.height() / 2.0);
+    /// Hover amount (0 to 1), eased over the time the animation spec asks for.
+    pub fn hover(ui: &egui::Ui, response: &egui::Response) -> f32 {
+        ui.ctx().animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.18)
+    }
+
+    fn clickable(ui: &mut egui::Ui, rect: Rect, id: &str) -> (egui::Response, f32) {
+        let response = ui.interact(rect, ui.id().with(("button", id)), Sense::click());
         if response.hovered() {
-            ui.painter().rect_filled(rect, rect.height() / 2.0, faint(255, 255, 255, 18));
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, WHITE);
+        let hover = Self::hover(ui, &response);
+        (response, hover)
+    }
+
+    /// Small button used for the presets; grows and glows under the cursor.
+    pub fn chip(&self, ui: &mut egui::Ui, rect: Rect, label: &str, active: bool) -> egui::Response {
+        let (response, hover) = Self::clickable(ui, rect, label);
+        let rect = rect.expand(hover * 1.5);
+        glow(ui.painter(), &self.chip_hover_glow, rect, hover);
+        let texture = if active { &self.chip_active } else { &self.chip };
+        nine_slice(ui.painter(), texture, rect, 12.0, 10.0);
+        let color = if active && hover < 0.5 { INK } else { WHITE };
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(13.0), color);
         response
     }
 
-    /// Small rounded button; `active` gives it the gradient.
-    pub fn chip(&self, ui: &mut egui::Ui, rect: Rect, label: &str, active: bool) -> egui::Response {
-        let texture = if active { &self.chip_active } else { &self.chip };
-        self.button(ui, rect, label, bold(14.0), texture)
+    /// Plain secondary button.
+    pub fn button(&self, ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
+        let (response, hover) = Self::clickable(ui, rect, label);
+        nine_slice(ui.painter(), &self.button_secondary, rect, 12.0, 10.0);
+        ui.painter().rect_filled(rect, 10.0, faint(255, 255, 255, (hover * 16.0) as u8));
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(13.0), WHITE);
+        response
     }
 
-    /// Large action button.
-    pub fn action(&self, ui: &mut egui::Ui, rect: Rect, label: &str, primary: bool) -> egui::Response {
-        let texture = if primary { &self.button_primary } else { &self.button_secondary };
-        self.button(ui, rect, label, bold(15.0), texture)
+    /// The main button: a moving iridescent strip and a glow while hovered.
+    pub fn apply_button(&self, ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
+        let (response, hover) = Self::clickable(ui, rect, label);
+        let rect = rect.expand(hover * 1.5);
+        let time = ui.input(|i| i.time);
+        let pulse = 0.75 + 0.25 * (time * std::f64::consts::TAU / 1.6).sin() as f32;
+        glow(ui.painter(), &self.button_apply_hover_glow, rect, hover * pulse);
+        nine_slice(ui.painter(), &self.button_apply, rect, 12.0, 10.0);
+        if hover > 0.0 {
+            let shift = (time / 1.6).fract() as f32;
+            let mut strip = egui::epaint::RectShape::filled(rect, 10.0, faint(255, 255, 255, (hover * 255.0) as u8));
+            strip.fill_texture_id = self.apply_iridescent_strip.id();
+            strip.uv = Rect::from_min_max(pos2(shift, 0.0), pos2(shift + 0.5, 1.0));
+            ui.painter().add(strip);
+            // Animate only while hovered, so an idle window stays cheap.
+            ui.ctx().request_repaint();
+        }
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(13.0), INK);
+        response
+    }
+
+    pub fn checkbox(&self, ui: &mut egui::Ui, rect: Rect, label: &str, on: bool) -> egui::Response {
+        let (response, _) = Self::clickable(ui, rect, label);
+        let square = Rect::from_min_size(pos2(rect.left(), rect.center().y - 9.0), vec2(18.0, 18.0));
+        image(ui.painter(), &self.checkbox, square);
+        if on {
+            ui.painter().rect_filled(square.shrink(4.0), 2.0, VIOLET);
+        }
+        ui.painter().text(pos2(square.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, label, regular(13.0), MUTED);
+        response
+    }
+
+    fn icon_button(&self, ui: &mut egui::Ui, rect: Rect, id: &str, icon: &TextureHandle, active: bool) -> egui::Response {
+        let (response, hover) = Self::clickable(ui, rect, id);
+        let texture = if active { &self.chip_active } else { &self.chip };
+        nine_slice(ui.painter(), texture, rect, 12.0, 8.0);
+        ui.painter().rect_filled(rect, 8.0, faint(255, 255, 255, (hover * 20.0) as u8));
+        image(ui.painter(), icon, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)));
+        response
+    }
+
+    pub fn pin_button(&self, ui: &mut egui::Ui, rect: Rect, active: bool) -> egui::Response {
+        self.icon_button(ui, rect, "pin", &self.icon_pin, active)
+    }
+
+    pub fn popout_button(&self, ui: &mut egui::Ui, rect: Rect, active: bool) -> egui::Response {
+        self.icon_button(ui, rect, "popout", &self.icon_popout, active)
+    }
+}
+
+fn image(painter: &egui::Painter, texture: &TextureHandle, rect: Rect) {
+    painter.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), WHITE);
+}
+
+fn glow(painter: &egui::Painter, texture: &TextureHandle, rect: Rect, amount: f32) {
+    if amount > 0.01 {
+        let mut faded = painter.clone();
+        faded.multiply_opacity(amount);
+        nine_slice(&faded, texture, rect.expand(GLOW), GLOW + 18.0, GLOW + 18.0);
     }
 }
