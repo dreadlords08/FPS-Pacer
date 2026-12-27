@@ -240,7 +240,7 @@ impl App {
     }
 
     fn game_name(&self) -> String {
-        self.selected_exe.as_ref().and_then(|p| p.file_name())
+        self.selected_exe.as_ref().and_then(|p| p.file_stem())
             .map_or("No game selected".into(), |n| n.to_string_lossy().to_string())
     }
 
@@ -396,6 +396,20 @@ impl App {
         ui.painter().text(pos2(logo.right() + 16.0, rect.top() + 24.0), Align2::LEFT_CENTER, "FPS Pacer", bold(32.0), WHITE);
         ui.painter().text(pos2(logo.right() + 18.0, rect.top() + 55.0), Align2::LEFT_CENTER,
             "Per-game FPS cap, frame pacing by RTSS", regular(15.0), MUTED);
+        // The selected game, in the free space between the title and the buttons.
+        let space = Rect::from_min_max(
+            pos2(logo.right() + 360.0, rect.top() + 10.0),
+            pos2(rect.right() - 132.0 - 124.0 - 20.0, rect.top() + 62.0),
+        );
+        if self.selected_exe.is_some() && space.width() >= 140.0 {
+            // One line; a name that does not fit ends in "…".
+            let mut job = egui::text::LayoutJob::simple_singleline(self.game_name(), bold(20.0), WHITE);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(space.width() - 40.0);
+            let text = ui.painter().layout_job(job);
+            let pill = Rect::from_center_size(space.center(), vec2(text.size().x + 40.0, space.height()));
+            self.theme.panel(ui.painter(), pill);
+            ui.painter().galley(pill.center() - text.size() / 2.0, text, WHITE);
+        }
         let pop = Rect::from_min_size(pos2(rect.right() - 132.0, rect.top() + 14.0), vec2(132.0, 44.0));
         if self.theme.chip(ui, pop, "Pop out", false).on_hover_text("Small floating window").clicked() {
             self.set_mini(ui.ctx(), true);
