@@ -1,15 +1,27 @@
-//! Look of the app: fonts, image assets and the few custom widgets built from them.
+//! Look of the app, after Apple's design language: dark surface steps instead of shadows,
+//! one blue for everything that can be clicked, pill buttons, no gradients or glows.
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Rect, Sense, TextureHandle};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Rect, Sense, Stroke, TextureHandle};
 
 pub const WHITE: Color32 = Color32::WHITE;
-pub const MUTED: Color32 = Color32::from_rgb(178, 176, 205);
-pub const CYAN: Color32 = Color32::from_rgb(64, 214, 232);
-pub const MINT: Color32 = Color32::from_rgb(134, 232, 190);
-pub const VIOLET: Color32 = Color32::from_rgb(139, 124, 246);
-pub const INK: Color32 = Color32::from_rgb(24, 22, 34);
-/// How far the glow images reach outside the thing they surround.
-const GLOW: f32 = 24.0;
+/// Secondary text on dark surfaces.
+pub const MUTED: Color32 = Color32::from_rgb(160, 160, 166);
+pub const BODY_MUTED: Color32 = Color32::from_rgb(204, 204, 204);
+pub const WARNING: Color32 = Color32::from_rgb(255, 159, 10);
+/// Action Blue for filled buttons.
+pub const BLUE: Color32 = Color32::from_rgb(0, 102, 204);
+/// The brighter blue for lines and text on dark surfaces.
+pub const SKY: Color32 = Color32::from_rgb(41, 151, 255);
+pub const INK: Color32 = Color32::from_rgb(29, 29, 31);
+const PAGE: Color32 = Color32::from_rgb(22, 22, 23);
+const TILE: Color32 = Color32::from_rgb(39, 39, 41);
+const TILE_RAISED: Color32 = Color32::from_rgb(50, 50, 52);
+/// Colours to choose from in the settings; the first is the default.
+pub const ACCENTS: [Color32; 9] = [
+    BLUE, Color32::from_rgb(94, 92, 230), Color32::from_rgb(175, 82, 222),
+    Color32::from_rgb(214, 51, 108), Color32::from_rgb(215, 0, 21), Color32::from_rgb(201, 82, 0),
+    Color32::from_rgb(255, 204, 0), Color32::from_rgb(36, 138, 61), Color32::from_rgb(0, 130, 153),
+];
 
 /// A see-through colour that is as faint as its numbers say. egui's `*_alpha` and
 /// `from_rgba_unmultiplied` helpers convert in linear space and come out much brighter.
@@ -21,14 +33,23 @@ pub fn faint(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 pub fn regular(size: f32) -> FontId { FontId::new(size, FontFamily::Proportional) }
 pub fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
 
+/// One line of semi-bold text with tight letter spacing, cut off with "…" at `width`.
+pub fn headline(painter: &egui::Painter, text: &str, size: f32, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let format = egui::TextFormat { font_id: bold(size), color, extra_letter_spacing: -size * 0.016, ..Default::default() };
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    painter.layout_job(job)
+}
+
 /// Call once at startup.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    // egui's own fonts stay as fallbacks for symbols Poppins does not have.
+    // egui's own fonts stay as fallbacks for symbols Inter does not have.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
+    // Inter stands in for Apple's SF Pro, which may not be shipped with an app.
     for (name, family, data) in [
-        ("poppins", FontFamily::Proportional, &include_bytes!("../assets/fonts/Poppins-Regular.ttf")[..]),
-        ("poppins-bold", FontFamily::Name("bold".into()), &include_bytes!("../assets/fonts/Poppins-SemiBold.ttf")[..]),
+        ("inter", FontFamily::Proportional, &include_bytes!("../assets/fonts/Inter-Regular.ttf")[..]),
+        ("inter-bold", FontFamily::Name("bold".into()), &include_bytes!("../assets/fonts/Inter-SemiBold.ttf")[..]),
     ] {
         fonts.font_data.insert(name.into(), egui::FontData::from_static(data));
         let mut list = vec![name.to_string()];
@@ -38,208 +59,224 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = INK;
-    visuals.window_fill = Color32::from_rgb(44, 42, 62);
-    visuals.extreme_bg_color = Color32::from_rgb(17, 15, 25);
-    visuals.selection.bg_fill = VIOLET;
-    visuals.selection.stroke.color = WHITE;
+    visuals.panel_fill = PAGE;
+    visuals.window_fill = TILE;
+    visuals.extreme_bg_color = Color32::from_rgb(18, 18, 20);
+    visuals.selection.bg_fill = BLUE;
+    visuals.selection.stroke = Stroke::new(1.5_f32, SKY);
+    for widget in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        widget.rounding = egui::Rounding::same(13.0);
+    }
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, faint(255, 255, 255, 24));
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, faint(255, 255, 255, 56));
     ctx.set_visuals(visuals);
 }
 
+/// Text colour that stays readable on a filled accent.
+pub fn on(color: Color32) -> Color32 {
+    let light = 0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
+    if light > 160.0 { INK } else { WHITE }
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t) as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
 pub struct Theme {
+    glass: bool,
+    tint: f32,
+    accent: Color32,
     pub logo: TextureHandle,
-    background: TextureHandle,
-    panel: TextureHandle,
-    panel_fps: TextureHandle,
-    panel_graph: TextureHandle,
-    panel_graph_hover_glow: TextureHandle,
-    tile: TextureHandle,
-    tile_selected: TextureHandle,
-    tile_hover_glow: TextureHandle,
-    chip: TextureHandle,
-    chip_active: TextureHandle,
-    button_apply: TextureHandle,
-    button_apply_hover_glow: TextureHandle,
-    button_secondary: TextureHandle,
-    apply_iridescent_strip: TextureHandle,
-    status_banner: TextureHandle,
-    tooltip: TextureHandle,
-    checkbox: TextureHandle,
     icon_pin: TextureHandle,
     icon_popout: TextureHandle,
-    bar_track: TextureHandle,
-    bar_fill: TextureHandle,
 }
 
 macro_rules! texture {
-    ($ctx:expr, $path:literal) => {
-        texture!($ctx, $path, egui::TextureOptions::LINEAR)
-    };
-    ($ctx:expr, $path:literal, $options:expr) => {{
+    ($ctx:expr, $path:literal) => {{
         let png = eframe::icon_data::from_png_bytes(include_bytes!($path)).expect(concat!($path, " is a valid PNG"));
         let pixels = png.rgba.chunks_exact(4).map(|p| faint(p[0], p[1], p[2], p[3])).collect();
         let image = egui::ColorImage { size: [png.width as usize, png.height as usize], pixels };
-        $ctx.load_texture($path, image, $options)
+        $ctx.load_texture($path, image, egui::TextureOptions::LINEAR)
     }};
-}
-
-/// Draws an image stretched to `rect` while its rounded corners keep their shape:
-/// `source` pixels at each edge of the image are drawn `corner` points wide.
-fn nine_slice(painter: &egui::Painter, texture: &TextureHandle, rect: Rect, source: f32, corner: f32) {
-    let [w, h] = texture.size().map(|v| v as f32);
-    let (sx, sy) = (source.min(w / 2.0), source.min(h / 2.0));
-    let corner = corner.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    let xs = [rect.left(), rect.left() + corner, rect.right() - corner, rect.right()];
-    let ys = [rect.top(), rect.top() + corner, rect.bottom() - corner, rect.bottom()];
-    let us = [0.0, sx / w, 1.0 - sx / w, 1.0];
-    let vs = [0.0, sy / h, 1.0 - sy / h, 1.0];
-    let mut mesh = egui::Mesh::with_texture(texture.id());
-    for y in 0..3 {
-        for x in 0..3 {
-            mesh.add_rect_with_uv(
-                Rect::from_min_max(pos2(xs[x], ys[y]), pos2(xs[x + 1], ys[y + 1])),
-                Rect::from_min_max(pos2(us[x], vs[y]), pos2(us[x + 1], vs[y + 1])),
-                WHITE,
-            );
-        }
-    }
-    painter.add(mesh);
 }
 
 impl Theme {
     pub fn new(ctx: &egui::Context) -> Self {
         Self {
+            glass: false,
+            tint: 0.0,
+            accent: BLUE,
             logo: texture!(ctx, "../assets/icon.png"),
-            // Repeats sideways so it can scroll forever under the Apply button.
-            apply_iridescent_strip: texture!(ctx, "../assets/ui/apply_iridescent_strip.png", egui::TextureOptions::LINEAR_REPEAT),
-            background: texture!(ctx, "../assets/ui/background.png"),
-            panel: texture!(ctx, "../assets/ui/panel.png"),
-            panel_fps: texture!(ctx, "../assets/ui/panel_fps.png"),
-            panel_graph: texture!(ctx, "../assets/ui/panel_graph.png"),
-            panel_graph_hover_glow: texture!(ctx, "../assets/ui/panel_graph_hover_glow.png"),
-            tile: texture!(ctx, "../assets/ui/tile.png"),
-            tile_selected: texture!(ctx, "../assets/ui/tile_selected.png"),
-            tile_hover_glow: texture!(ctx, "../assets/ui/tile_hover_glow.png"),
-            chip: texture!(ctx, "../assets/ui/chip.png"),
-            chip_active: texture!(ctx, "../assets/ui/chip_active.png"),
-            button_apply: texture!(ctx, "../assets/ui/button_apply.png"),
-            button_apply_hover_glow: texture!(ctx, "../assets/ui/button_apply_hover_glow.png"),
-            button_secondary: texture!(ctx, "../assets/ui/button_secondary.png"),
-            status_banner: texture!(ctx, "../assets/ui/status_banner.png"),
-            tooltip: texture!(ctx, "../assets/ui/tooltip.png"),
-            checkbox: texture!(ctx, "../assets/ui/checkbox.png"),
             icon_pin: texture!(ctx, "../assets/ui/icon_pin.png"),
             icon_popout: texture!(ctx, "../assets/ui/icon_popout.png"),
-            bar_track: texture!(ctx, "../assets/ui/bar_track.png"),
-            bar_fill: texture!(ctx, "../assets/ui/bar_fill.png"),
         }
+    }
+
+    pub fn apply(&mut self, settings: &crate::settings::Settings) {
+        self.glass = settings.glass;
+        self.tint = settings.tint;
+        self.accent = ACCENTS[settings.accent];
+    }
+
+
+    /// The accent brightened for thin lines and text on dark surfaces.
+    pub fn accent_on_dark(&self) -> Color32 {
+        if self.accent == BLUE { SKY } else { mix(self.accent, WHITE, 0.25) }
+    }
+
+    pub fn accent_faint(&self, alpha: u8) -> Color32 {
+        faint(self.accent.r(), self.accent.g(), self.accent.b(), alpha)
     }
 
     pub fn background(&self, painter: &egui::Painter, rect: Rect) {
-        image(painter, &self.background, rect);
+        if !self.glass {
+            painter.rect_filled(rect, 0.0, mix(PAGE, self.accent, self.tint * 0.35));
+            return;
+        }
+        // From dark smoked glass to glass in the accent colour, darkened so text stays readable.
+        let color = mix(PAGE, mix(Color32::BLACK, self.accent, 0.72), self.tint);
+        let alpha = (165.0 + 50.0 * self.tint) as u8;
+        painter.rect_filled(rect, 0.0, faint(color.r(), color.g(), color.b(), alpha));
+    }
+
+    /// Strip behind the window title: true black, or a darker sheet of glass.
+    pub fn nav(&self, painter: &egui::Painter, rect: Rect) {
+        let fill = if self.glass { faint(0, 0, 0, 90) } else { Color32::BLACK };
+        painter.rect_filled(rect, 0.0, fill);
+    }
+
+    /// A surface with a hairline edge. `level` 0 is a panel, 1 a tile on a panel.
+    fn surface(&self, painter: &egui::Painter, rect: Rect, radius: f32, level: u8, hover: f32) {
+        let fill = match (self.glass, level) {
+            (true, 0) => faint(255, 255, 255, 10),
+            (true, _) => faint(255, 255, 255, 16 + (hover * 14.0) as u8),
+            (false, 0) => INK,
+            (false, _) => mix(TILE, TILE_RAISED, hover),
+        };
+        painter.rect(rect, radius, fill, Stroke::new(1.0_f32, faint(255, 255, 255, 20)));
     }
 
     pub fn panel(&self, painter: &egui::Painter, rect: Rect) {
-        nine_slice(painter, &self.panel, rect, 20.0, 20.0);
+        self.surface(painter, rect, 18.0, 0, 0.0);
     }
 
-    pub fn panel_fps(&self, painter: &egui::Painter, rect: Rect) {
-        nine_slice(painter, &self.panel_fps, rect, 20.0, 20.0);
-    }
-
-    /// The frametime card; `hover` (0 to 1) fades its glow in.
-    pub fn panel_graph(&self, painter: &egui::Painter, rect: Rect, hover: f32) {
-        nine_slice(painter, &self.panel_graph, rect, 18.0, 18.0);
-        glow(painter, &self.panel_graph_hover_glow, rect, hover);
+    /// A tile on top of a panel, such as the frametime card or a settings row.
+    pub fn inset(&self, painter: &egui::Painter, rect: Rect, hover: f32) {
+        self.surface(painter, rect, 11.0, 1, hover);
     }
 
     pub fn tile(&self, painter: &egui::Painter, rect: Rect, selected: bool, hover: f32) {
+        self.surface(painter, rect, 18.0, 1, hover);
         if selected {
-            nine_slice(painter, &self.tile_selected, rect.expand(GLOW), GLOW + 18.0, GLOW + 18.0);
-        } else {
-            nine_slice(painter, &self.tile, rect, 18.0, 18.0);
-            glow(painter, &self.tile_hover_glow, rect, hover);
+            painter.rect_stroke(rect, 18.0, Stroke::new(2.0_f32, self.accent_on_dark()));
         }
-    }
-
-    pub fn banner(&self, painter: &egui::Painter, rect: Rect) {
-        nine_slice(painter, &self.status_banner, rect, 8.0, 8.0);
     }
 
     pub fn tooltip(&self, painter: &egui::Painter, rect: Rect) {
-        nine_slice(painter, &self.tooltip, rect, 14.0, 12.0);
+        painter.rect(rect, 8.0, Color32::BLACK, Stroke::new(1.0_f32, faint(255, 255, 255, 36)));
     }
 
     pub fn bar(&self, painter: &egui::Painter, rect: Rect, fraction: f32) {
-        nine_slice(painter, &self.bar_track, rect, 4.0, rect.height() / 2.0);
+        let rect = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+        painter.rect_filled(rect, 2.0, faint(255, 255, 255, 30));
         let width = rect.width() * fraction.clamp(0.0, 1.0);
         if width >= 1.0 {
             let fill = Rect::from_min_size(rect.min, vec2(width.max(rect.height()), rect.height()));
-            nine_slice(painter, &self.bar_fill, fill, 4.0, rect.height() / 2.0);
+            painter.rect_filled(fill, 2.0, self.accent_on_dark());
         }
     }
 
-    /// Hover amount (0 to 1), eased over the time the animation spec asks for.
+    /// Hover amount (0 to 1), eased.
     pub fn hover(ui: &egui::Ui, response: &egui::Response) -> f32 {
         ui.ctx().animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.18)
     }
 
-    fn clickable(ui: &mut egui::Ui, rect: Rect, id: &str) -> (egui::Response, f32) {
+    /// Returns the response, the hover amount and the rect to draw, which shrinks while pressed.
+    fn clickable(ui: &mut egui::Ui, rect: Rect, id: &str) -> (egui::Response, f32, Rect) {
         let response = ui.interact(rect, ui.id().with(("button", id)), Sense::click());
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let hover = Self::hover(ui, &response);
-        (response, hover)
+        let drawn = if response.is_pointer_button_down_on() {
+            Rect::from_center_size(rect.center(), rect.size() * 0.95)
+        } else {
+            rect
+        };
+        (response, hover, drawn)
     }
 
-    /// Plain secondary button.
+    /// Secondary button: an outlined pill.
     pub fn button(&self, ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
-        let (response, hover) = Self::clickable(ui, rect, label);
-        nine_slice(ui.painter(), &self.button_secondary, rect, 12.0, 10.0);
-        ui.painter().rect_filled(rect, 10.0, faint(255, 255, 255, (hover * 16.0) as u8));
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(13.0), WHITE);
+        let (response, hover, rect) = Self::clickable(ui, rect, label);
+        let color = self.accent_on_dark();
+        ui.painter().rect(rect, rect.height() / 2.0, self.accent_faint((hover * 50.0) as u8), Stroke::new(1.0_f32, color));
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, regular(12.5), color);
         response
     }
 
-    /// The main button: a moving iridescent strip and a glow while hovered.
+    /// The main button: a filled pill.
     pub fn apply_button(&self, ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
-        let (response, hover) = Self::clickable(ui, rect, label);
-        let rect = rect.expand(hover * 1.5);
-        let time = ui.input(|i| i.time);
-        let pulse = 0.75 + 0.25 * (time * std::f64::consts::TAU / 1.6).sin() as f32;
-        glow(ui.painter(), &self.button_apply_hover_glow, rect, hover * pulse);
-        nine_slice(ui.painter(), &self.button_apply, rect, 12.0, 10.0);
-        if hover > 0.0 {
-            let shift = (time / 1.6).fract() as f32;
-            let mut strip = egui::epaint::RectShape::filled(rect, 10.0, faint(255, 255, 255, (hover * 255.0) as u8));
-            strip.fill_texture_id = self.apply_iridescent_strip.id();
-            strip.uv = Rect::from_min_max(pos2(shift, 0.0), pos2(shift + 0.5, 1.0));
-            ui.painter().add(strip);
-            // Animate only while hovered, so an idle window stays cheap.
-            ui.ctx().request_repaint();
-        }
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(13.0), INK);
+        let (response, hover, rect) = Self::clickable(ui, rect, label);
+        ui.painter().rect_filled(rect, rect.height() / 2.0, mix(self.accent, WHITE, hover * 0.12));
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, regular(12.5), on(self.accent));
         response
     }
 
-    pub fn checkbox(&self, ui: &mut egui::Ui, rect: Rect, label: &str, on: bool) -> egui::Response {
-        let (response, _) = Self::clickable(ui, rect, label);
+    pub fn checkbox(&self, ui: &mut egui::Ui, rect: Rect, label: &str, checked: bool) -> egui::Response {
+        let (response, hover, _) = Self::clickable(ui, rect, label);
         let square = Rect::from_min_size(pos2(rect.left(), rect.center().y - 9.0), vec2(18.0, 18.0));
-        image(ui.painter(), &self.checkbox, square);
-        if on {
-            ui.painter().rect_filled(square.shrink(4.0), 2.0, VIOLET);
+        if checked {
+            ui.painter().rect_filled(square, 5.0, self.accent);
+            let c = square.center();
+            ui.painter().add(egui::Shape::line(
+                vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.0), c + vec2(4.5, -3.5)],
+                Stroke::new(2.0_f32, on(self.accent))));
+        } else {
+            let edge = faint(255, 255, 255, 70 + (hover * 60.0) as u8);
+            ui.painter().rect_stroke(square, 5.0, Stroke::new(1.0_f32, edge));
         }
-        ui.painter().text(pos2(square.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, label, regular(13.0), MUTED);
+        ui.painter().text(pos2(square.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, label, regular(13.0), BODY_MUTED);
         response
+    }
+
+    /// Looks like a search field; typing happens in the popup it opens.
+    pub fn search_button(&self, ui: &mut egui::Ui, rect: Rect) -> egui::Response {
+        let (response, hover, rect) = Self::clickable(ui, rect, "search");
+        ui.painter().rect(rect, rect.height() / 2.0, faint(255, 255, 255, 14 + (hover * 14.0) as u8),
+            Stroke::new(1.0_f32, faint(255, 255, 255, 24)));
+        let lens = pos2(rect.left() + 18.0, rect.center().y - 1.0);
+        let stroke = Stroke::new(1.5_f32, MUTED);
+        ui.painter().circle_stroke(lens, 4.5, stroke);
+        ui.painter().line_segment([lens + vec2(3.3, 3.3), lens + vec2(7.0, 7.0)], stroke);
+        ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, "Search", regular(12.5), MUTED);
+        response
+    }
+
+    /// Round chip in the title bar, filled with the accent while active.
+    fn chip(&self, ui: &mut egui::Ui, rect: Rect, id: &str, active: bool) -> (egui::Response, Rect) {
+        let (response, hover, rect) = Self::clickable(ui, rect, id);
+        let fill = if active { self.accent } else { faint(255, 255, 255, 18 + (hover * 24.0) as u8) };
+        ui.painter().circle_filled(rect.center(), rect.width() / 2.0, fill);
+        (response, rect)
     }
 
     fn icon_button(&self, ui: &mut egui::Ui, rect: Rect, id: &str, icon: &TextureHandle, active: bool) -> egui::Response {
-        let (response, hover) = Self::clickable(ui, rect, id);
-        let texture = if active { &self.chip_active } else { &self.chip };
-        nine_slice(ui.painter(), texture, rect, 12.0, 8.0);
-        ui.painter().rect_filled(rect, 8.0, faint(255, 255, 255, (hover * 20.0) as u8));
-        image(ui.painter(), icon, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)));
+        let (response, rect) = self.chip(ui, rect, id, active);
+        image(ui.painter(), icon, Rect::from_center_size(rect.center(), vec2(15.0, 15.0)));
+        response
+    }
+
+    pub fn gear_button(&self, ui: &mut egui::Ui, rect: Rect, active: bool) -> egui::Response {
+        let (response, rect) = self.chip(ui, rect, "gear", active);
+        let c = rect.center();
+        ui.painter().circle_stroke(c, 3.8, Stroke::new(2.0_f32, WHITE));
+        for i in 0..8 {
+            let angle = i as f32 / 8.0 * std::f32::consts::TAU;
+            let out = vec2(angle.cos(), angle.sin());
+            ui.painter().line_segment([c + out * 4.5, c + out * 7.5], Stroke::new(2.2_f32, WHITE));
+        }
         response
     }
 
@@ -254,12 +291,4 @@ impl Theme {
 
 fn image(painter: &egui::Painter, texture: &TextureHandle, rect: Rect) {
     painter.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), WHITE);
-}
-
-fn glow(painter: &egui::Painter, texture: &TextureHandle, rect: Rect, amount: f32) {
-    if amount > 0.01 {
-        let mut faded = painter.clone();
-        faded.multiply_opacity(amount);
-        nine_slice(&faded, texture, rect.expand(GLOW), GLOW + 18.0, GLOW + 18.0);
-    }
 }

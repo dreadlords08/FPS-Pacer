@@ -1,7 +1,7 @@
 //! The app's own title bar and resize edges (the Windows frame is turned off).
 
-use crate::theme::{bold, faint, regular, MUTED, WHITE};
-use crate::App;
+use crate::theme::{bold, faint, headline, regular, MUTED, WHITE};
+use crate::{App, Popup};
 use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, Rect, ResizeDirection, Sense, ViewportCommand};
 
 pub const HEIGHT: f32 = 46.0;
@@ -25,9 +25,10 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
 
+        self.theme.nav(ui.painter(), bar);
         let y = bar.center().y;
         egui::Image::new(&self.theme.logo).paint_at(ui, Rect::from_center_size(pos2(bar.left() + 28.0, y), vec2(28.0, 28.0)));
-        ui.painter().text(pos2(bar.left() + 50.0, y), Align2::LEFT_CENTER, "FPS Pacer", bold(16.0), WHITE);
+        ui.painter().text(pos2(bar.left() + 50.0, y), Align2::LEFT_CENTER, "FPS Pacer", bold(14.0), WHITE);
 
         let buttons: &[WindowButton] = if self.mini {
             &[WindowButton::Close, WindowButton::Minimize]
@@ -64,6 +65,10 @@ impl App {
 
         let popout = Rect::from_min_size(pos2(right - 40.0, y - 15.0), vec2(30.0, 30.0));
         let pin = popout.translate(vec2(-38.0, 0.0));
+        let gear = pin.translate(vec2(-38.0, 0.0));
+        if self.theme.gear_button(ui, gear, self.popup == Popup::Settings).on_hover_text("Appearance").clicked() {
+            self.popup = Popup::Settings;
+        }
         let tip = if self.mini { "Back to the full window" } else { "Small floating window" };
         if self.theme.popout_button(ui, popout, self.mini).on_hover_text(tip).clicked() {
             self.set_mini(&ctx, !self.mini);
@@ -73,18 +78,16 @@ impl App {
         }
 
         if !self.mini {
-            ui.painter().text(pos2(bar.left() + 158.0, y), Align2::LEFT_CENTER,
-                "Per-game FPS cap, frame pacing by RTSS", regular(13.0), MUTED);
+            ui.painter().text(pos2(bar.left() + 140.0, y), Align2::LEFT_CENTER,
+                "Per-game FPS cap, frame pacing by RTSS", regular(12.0), MUTED);
             // The selected game, centred in the bar.
             if let Some(name) = self.game_name() {
-                let space = Rect::from_x_y_ranges(bar.left() + 440.0..=pin.left() - 16.0, y - 15.0..=y + 15.0);
-                let mut job = egui::text::LayoutJob::simple_singleline(name, bold(14.0), WHITE);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(space.width() - 32.0);
-                let text = ui.painter().layout_job(job);
+                let space = Rect::from_x_y_ranges(bar.left() + 440.0..=gear.left() - 16.0, y - 15.0..=y + 15.0);
+                let text = headline(ui.painter(), &name, 13.0, WHITE, space.width() - 32.0);
                 let width = text.size().x + 32.0;
                 let x = bar.center().x.max(space.left() + width / 2.0).min(space.right() - width / 2.0);
                 let pill = Rect::from_center_size(pos2(x, y), vec2(width, 30.0));
-                self.theme.panel(ui.painter(), pill);
+                ui.painter().rect_filled(pill, 15.0, faint(255, 255, 255, 18));
                 ui.painter().galley(pill.center() - text.size() / 2.0, text, WHITE);
             }
         }

@@ -1,8 +1,12 @@
 // No console window in release builds; debug builds keep it for error messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod glass;
 mod icons;
 mod limits;
+mod popup;
+mod search;
+mod settings;
 mod rtss;
 mod titlebar;
 mod view;
@@ -13,6 +17,7 @@ mod theme;
 mod usage;
 
 use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, time::{Duration, Instant}};
 use sysinfo::System;
 use theme::Theme;
@@ -29,7 +34,20 @@ struct Running {
     memory: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Popup { None, Search, Settings }
+
 struct App {
+    settings: settings::Settings,
+    settings_dirty: bool,
+    /// The Windows handle of our window, for the blur effect.
+    window: Option<isize>,
+    blur_ok: bool,
+    popup: Popup,
+    query: String,
+    search_list: Vec<(String, PathBuf)>,
+    /// The app picked with Search or Browse; its card is shown first.
+    featured: Option<PathBuf>,
     theme: Theme,
     selected_exe: Option<PathBuf>,
     status: String,
@@ -53,10 +71,21 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, window: Option<isize>) -> Self {
         theme::install(ctx);
-        Self {
-            theme: Theme::new(ctx),
+        let settings = settings::Settings::load();
+        let mut theme = Theme::new(ctx);
+        theme.apply(&settings);
+        let mut app = Self {
+            settings,
+            settings_dirty: false,
+            window,
+            blur_ok: false,
+            popup: Popup::None,
+            query: String::new(),
+            search_list: Vec::new(),
+            featured: None,
+            theme,
             selected_exe: None,
             status: String::new(),
             limits: limits::Limits::default(),
@@ -75,10 +104,33 @@ impl App {
             history: VecDeque::new(),
             monitored: None,
             last_sample: Instant::now(),
-        }
+        };
+        app.set_glass(settings.glass);
+        app
+    }
+
+    fn set_glass(&mut self, on: bool) {
+        let done = self.window.is_some_and(|w| glass::set_blur(w, on));
+        self.blur_ok = on && done;
+    }
+
+    fn choose(&mut self, path: PathBuf) {
+        self.featured = Some(path.clone());
+        self.selected_exe = Some(path);
+    }
+
+    fn icon(&mut self, ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
+        self.icons.entry(path.to_path_buf()).or_insert_with(|| {
+            icons::load(path).map(|image| ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR))
+        }).clone()
     }
 
     fn scan_processes(&mut self) {
+        self.processes = self.running(self.show_all);
+    }
+
+    /// Running programs sorted by name; without `all` only those that have a window.
+    fn running(&mut self, all: bool) -> Vec<Running> {
         self.system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         // By default only list programs that have a window, so services stay hidden.
         let windowed = icons::windowed_pids();
@@ -89,7 +141,7 @@ impl App {
             if !name.to_ascii_lowercase().ends_with(".exe") || pid == std::process::id() {
                 continue;
             }
-            if !self.show_all && !windowed.contains(&pid) {
+            if !all && !windowed.contains(&pid) {
                 continue;
             }
             if let Some(path) = process.exe() {
@@ -101,7 +153,7 @@ impl App {
             .then_with(|| a.path.cmp(&b.path))
             .then(b.memory.cmp(&a.memory)));
         found.dedup_by(|a, b| a.path == b.path);
-        self.processes = found;
+        found
     }
 
     fn rtss_running(&mut self) -> bool {
@@ -177,12 +229,17 @@ impl App {
 
     fn choose_exe(&mut self) {
         if let Some(path) = rfd::FileDialog::new().add_filter("Windows executable", &["exe"]).pick_file() {
-            self.selected_exe = Some(path);
+            self.choose(path);
         }
     }
 }
 
 impl eframe::App for App {
+    // Nothing behind our own painting, so the glass can show through.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.last_scan.elapsed() > Duration::from_secs(3) {
             self.scan_processes();
@@ -205,6 +262,11 @@ impl eframe::App for App {
             }
             titlebar::resize_edges(ui, area);
         });
+        match self.popup {
+            Popup::None => {}
+            Popup::Search => self.show_search(ctx),
+            Popup::Settings => self.show_settings(ctx),
+        }
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 }
@@ -215,11 +277,18 @@ fn main() -> eframe::Result<()> {
             .with_inner_size(FULL_SIZE)
             // The app draws its own title bar.
             .with_decorations(false)
+            .with_transparent(true)
             .with_min_inner_size(FULL_MIN)
             .with_title("FPS Pacer")
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
                 .expect("assets/icon.png is a valid PNG")),
         ..Default::default()
     };
-    eframe::run_native("FPS Pacer", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    eframe::run_native("FPS Pacer", options, Box::new(|cc| {
+        let window = match cc.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
+            _ => None,
+        };
+        Ok(Box::new(App::new(&cc.egui_ctx, window)))
+    }))
 }

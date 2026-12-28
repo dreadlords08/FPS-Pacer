@@ -1,7 +1,7 @@
 //! Layout of the full window and the pop-out window.
 
-use crate::theme::{bold, faint, regular, Theme, CYAN, MINT, MUTED, WHITE};
-use crate::{icons, titlebar, App};
+use crate::theme::{bold, faint, headline, regular, Theme, BODY_MUTED, MUTED, WARNING, WHITE};
+use crate::{titlebar, App};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense};
 use std::path::{Path, PathBuf};
 
@@ -64,7 +64,7 @@ impl App {
 
     /// Live FPS with the frametime graph under it.
     fn show_live(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        self.theme.panel_fps(ui.painter(), rect);
+        self.theme.panel(ui.painter(), rect);
         let painter = ui.painter_at(rect);
         let x = rect.center().x;
         let graph_height = (rect.height() * 0.36).clamp(160.0, 320.0);
@@ -73,28 +73,21 @@ impl App {
             rect.max - vec2(20.0, 20.0),
         );
         let title = if self.mini { self.game_name() } else { None };
-        painter.text(pos2(x, rect.top() + 36.0), Align2::CENTER_CENTER, title.unwrap_or("LIVE FPS".into()), regular(14.0), MUTED);
+        painter.text(pos2(x, rect.top() + 36.0), Align2::CENTER_CENTER, title.unwrap_or("Live FPS".into()), bold(17.0), BODY_MUTED);
 
         let space = graph.top() - rect.top() - 56.0;
         let big = (space * 0.52).clamp(56.0, 170.0).min(rect.width() * 0.42);
         let (value, detail, size) = match &self.live {
-            Ok(Some(s)) => (format!("{:.0}", s.fps), format!("{:.2} ms  •  {}", s.frametime_ms, s.api), 24.0),
+            Ok(Some(s)) => (format!("{:.0}", s.fps), format!("{:.2} ms  •  {}", s.frametime_ms, s.api), 21.0),
             Ok(None) => ("--".into(), "No frame data. Select a game that is rendering.".into(), 13.0),
             Err(e) => ("--".into(), e.clone(), 13.0),
         };
         let center = pos2(x, rect.top() + 56.0 + space * 0.36);
-        // A soft glow: faint copies of the number around the real one.
-        for radius in [3.0_f32, 6.0, 9.0] {
-            for step in 0..12 {
-                let angle = step as f32 / 12.0 * std::f32::consts::TAU;
-                let at = center + vec2(angle.cos(), angle.sin()) * radius;
-                painter.text(at, Align2::CENTER_CENTER, &value, bold(big), faint(110, 150, 255, 9));
-            }
-        }
-        painter.text(center, Align2::CENTER_CENTER, &value, bold(big), WHITE);
-        let text = painter.layout(detail, regular(size), WHITE, rect.width() - 40.0);
+        let number = headline(&painter, &value, big, WHITE, rect.width());
+        painter.galley(center - number.size() / 2.0, number, WHITE);
+        let text = painter.layout(detail, regular(size), BODY_MUTED, rect.width() - 40.0);
         let at = pos2(x - text.size().x / 2.0, rect.top() + 56.0 + space * 0.82 - text.size().y / 2.0);
-        painter.galley(at, text, WHITE);
+        painter.galley(at, text, BODY_MUTED);
 
         self.show_frametime(ui, graph);
     }
@@ -102,9 +95,7 @@ impl App {
     fn show_frametime(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let response = ui.interact(rect, ui.id().with("frametime"), Sense::hover());
         let hover = Theme::hover(ui, &response);
-        // The card lifts a little under the cursor.
-        let rect = rect.translate(vec2(0.0, -3.0 * hover));
-        self.theme.panel_graph(ui.painter(), rect, hover);
+        self.theme.inset(ui.painter(), rect, hover * 0.4);
         let inner = rect.shrink2(vec2(14.0, 12.0));
         let painter = ui.painter_at(rect);
 
@@ -116,16 +107,16 @@ impl App {
 
         // Reading RTSS shared memory worked, so RTSS is there even if no game is drawing yet.
         let (badge, color) = match &self.live {
-            Ok(_) => ("RTSS Connected", MINT),
-            Err(_) => ("RTSS not connected", egui::Color32::from_rgb(240, 180, 120)),
+            Ok(_) => ("RTSS Connected", self.theme.accent_on_dark()),
+            Err(_) => ("RTSS not connected", WARNING),
         };
-        let badge = if self.live.is_ok() && inner.width() > 300.0 { format!("Ready — {badge}") } else { badge.into() };
-        let text = painter.layout_no_wrap(badge, regular(10.0), color);
-        let pill = Rect::from_min_size(pos2(inner.right() - text.size().x - 20.0, inner.top()), vec2(text.size().x + 20.0, 22.0));
-        if self.live.is_ok() {
-            self.theme.banner(&painter, pill);
-        }
-        painter.galley(pill.center() - text.size() / 2.0, text, color);
+        let badge = if self.live.is_ok() && inner.width() > 340.0 { format!("Ready — {badge}") } else { badge.into() };
+        let text = painter.layout_no_wrap(badge, regular(11.0), BODY_MUTED);
+        let size = vec2(text.size().x + 30.0, 22.0);
+        let pill = Rect::from_min_size(pos2(inner.right() - size.x, inner.top()), size);
+        painter.rect_filled(pill, 11.0, faint(255, 255, 255, 16));
+        painter.circle_filled(pos2(pill.left() + 12.0, pill.center().y), 3.0, color);
+        painter.galley(pos2(pill.left() + 21.0, pill.center().y - text.size().y / 2.0), text, BODY_MUTED);
 
         let plot = Rect::from_min_max(pos2(inner.left(), inner.top() + 42.0), inner.max);
         // The scale stops at 100 ms so one loading stall does not flatten everything else.
@@ -135,27 +126,12 @@ impl App {
         for i in 0..4 {
             painter.hline(plot.x_range(), plot.top() + plot.height() * i as f32 / 4.0, grid);
         }
-        for i in 1..10 {
-            painter.vline(plot.left() + plot.width() * i as f32 / 10.0, plot.y_range(), grid);
-        }
-
         let step = plot.width() / 199.0;
         let first = plot.right() - step * self.history.len().saturating_sub(1) as f32;
         let points: Vec<egui::Pos2> = self.history.iter().enumerate()
             .map(|(i, ms)| pos2(first + i as f32 * step, plot.bottom() - (ms / top).min(0.98) * plot.height()))
             .collect();
-        let mut fill = egui::Mesh::default();
-        for (i, p) in points.iter().enumerate() {
-            fill.colored_vertex(*p, faint(64, 214, 232, 60));
-            fill.colored_vertex(pos2(p.x, plot.bottom()), faint(64, 214, 232, 45));
-            if i > 0 {
-                let v = i as u32 * 2;
-                fill.add_triangle(v - 2, v - 1, v);
-                fill.add_triangle(v - 1, v + 1, v);
-            }
-        }
-        painter.add(fill);
-        painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, CYAN)));
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, self.theme.accent_on_dark())));
 
         // Value under the cursor.
         if let Some(pointer) = response.hover_pos().filter(|p| plot.x_range().contains(p.x)) {
@@ -208,21 +184,20 @@ impl App {
         let inner = rect.shrink2(vec2(20.0, 18.0));
         let browse = Rect::from_min_size(pos2(inner.right() - 213.0, inner.top()), vec2(124.0, 34.0));
         let refresh = Rect::from_min_size(pos2(inner.right() - 79.0, inner.top()), vec2(79.0, 34.0));
-        let show_all = Rect::from_min_size(pos2(browse.left() - 110.0, inner.top()), vec2(90.0, 34.0));
+        let search = Rect::from_min_size(pos2(browse.left() - 110.0, inner.top()), vec2(100.0, 34.0));
+        let show_all = Rect::from_min_size(pos2(search.left() - 104.0, inner.top()), vec2(90.0, 34.0));
 
         // The heading becomes the name of the selected game.
         let heading = self.game_name().unwrap_or_else(|| "Target game".into());
-        let mut job = egui::text::LayoutJob::simple_singleline(heading, bold(20.0), WHITE);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(show_all.left() - inner.left() - 16.0);
-        let heading = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(inner.left(), inner.top()), heading, WHITE);
+        let heading = headline(ui.painter(), &heading, 21.0, WHITE, show_all.left() - inner.left() - 16.0);
+        ui.painter().galley(pos2(inner.left(), inner.top() + 2.0), heading, WHITE);
         // The result of the last action, or a hint before there is one.
         let (line, color) = if self.status.is_empty() {
             ("Pick or type an FPS on an app, then press Apply".to_string(), MUTED)
         } else if self.status.starts_with("Saved") || self.status.starts_with("Removed") {
-            (self.status.clone(), MINT)
+            (self.status.clone(), self.theme.accent_on_dark())
         } else {
-            (self.status.clone(), egui::Color32::from_rgb(240, 180, 120))
+            (self.status.clone(), WARNING)
         };
         let space = Rect::from_min_max(pos2(inner.left(), inner.top() + 38.0), pos2(inner.right(), inner.top() + 56.0));
         let mut job = egui::text::LayoutJob::simple_singleline(line.clone(), regular(12.0), color);
@@ -231,6 +206,9 @@ impl App {
         ui.painter().galley(space.min, text, color);
         ui.interact(space, ui.id().with("status"), Sense::hover()).on_hover_text(line);
 
+        if self.theme.search_button(ui, search).on_hover_text("Find a running app").clicked() {
+            self.open_search();
+        }
         if self.theme.button(ui, browse, "Browse .exe").clicked() {
             self.choose_exe();
         }
@@ -249,11 +227,22 @@ impl App {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list);
             egui::ScrollArea::vertical().id_salt("apps").auto_shrink([false, false]).show(ui, |ui| {
-                let apps: Vec<(String, PathBuf, String)> = self.processes.iter().map(|a| (
+                let mut apps: Vec<(String, PathBuf, String)> = self.processes.iter().map(|a| (
                     a.name.clone(),
                     a.path.clone(),
                     format!("PID {} · {} MB", a.pid, a.memory / (1024 * 1024)),
                 )).collect();
+                // The app picked with Search or Browse goes first, also if it is not in the list.
+                if let Some(path) = &self.featured {
+                    let card = match apps.iter().position(|a| &a.1 == path) {
+                        Some(i) => apps.remove(i),
+                        None => {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            (name, path.clone(), "Picked by you".into())
+                        }
+                    };
+                    apps.insert(0, card);
+                }
                 let room = vec2(inner.width(), inner.bottom() - list.top() - 16.0);
                 let (columns, size) = grid(room, apps.len());
                 let count = apps.len();
@@ -285,10 +274,7 @@ impl App {
         self.theme.tile(ui.painter(), card, selected, hover);
 
         // Load icons only for cards that are on screen.
-        let ctx = ui.ctx().clone();
-        let texture = self.icons.entry(path.to_path_buf()).or_insert_with(|| {
-            icons::load(path).map(|image| ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR))
-        });
+        let texture = self.icon(ui.ctx(), path);
         // Icon, name, FPS box and buttons form one block in the middle of the card.
         let icon_size = (card.height() - 124.0).clamp(36.0, 96.0);
         let top = card.center().y - (icon_size + 100.0) / 2.0;
@@ -300,7 +286,7 @@ impl App {
             vec2(icon_size, icon_size) * (1.0 + 0.08 * hover),
         );
         if let Some(texture) = texture {
-            egui::Image::new(&*texture).rounding(10.0).paint_at(ui, icon);
+            egui::Image::new(&texture).rounding(10.0).paint_at(ui, icon);
         } else {
             let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
             ui.painter().text(icon.center(), Align2::CENTER_CENTER, letter, regular(icon_size * 0.6), WHITE);
@@ -316,7 +302,7 @@ impl App {
         let applied = self.limits.applied.get(&key).copied();
         let mut text = self.limits.drafts.get(&key).cloned()
             .unwrap_or_else(|| applied.map(|v| v.to_string()).unwrap_or_default());
-        let field = Rect::from_min_size(pos2(card.center().x - 38.0, field_top), vec2(76.0, 26.0));
+        let field = Rect::from_min_size(pos2(card.center().x - 40.0, field_top), vec2(80.0, 26.0));
         let (input, picked) = self.fps_box(ui, field, egui::Id::new(("fps", path)), &mut text);
         if let Some(v) = picked {
             text = v.to_string();
@@ -327,7 +313,7 @@ impl App {
         }
         let typed = text.parse::<u32>().ok();
         if typed.is_some() && typed == applied {
-            ui.painter().rect_stroke(field, 4.0, egui::Stroke::new(1.0_f32, MINT));
+            ui.painter().rect_stroke(field, 13.0, egui::Stroke::new(1.5_f32, self.theme.accent_on_dark()));
         }
         let entered = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let mut request = if entered { typed } else { None };
@@ -336,13 +322,13 @@ impl App {
         if !text.is_empty() || applied.is_some() || selected {
             let width = ((card.width() - 22.0) / 2.0).min(84.0);
             let apply = Rect::from_min_size(pos2(card.center().x - width - 3.0, buttons_top), vec2(width, 28.0));
-            if self.theme.apply_button(ui, apply, "APPLY").clicked() {
+            if self.theme.apply_button(ui, apply, "Apply").clicked() {
                 match typed {
                     Some(0) | None => self.status = format!("Type an FPS for {stem} first."),
                     Some(fps) => request = Some(fps),
                 }
             }
-            if self.theme.button(ui, apply.translate(vec2(width + 6.0, 0.0)), "DISABLE").clicked() {
+            if self.theme.button(ui, apply.translate(vec2(width + 6.0, 0.0)), "Disable").clicked() {
                 request = Some(0);
             }
         }
