@@ -1,4 +1,4 @@
-//! Asks Windows to blur whatever is behind the window (the acrylic effect).
+//! Window effects Windows does for us: acrylic blur behind, and rounded corners.
 
 #[cfg(windows)]
 pub fn set_blur(window: isize, on: bool) -> bool {
@@ -40,3 +40,20 @@ pub fn set_blur(window: isize, on: bool) -> bool {
 
 #[cfg(not(windows))]
 pub fn set_blur(_: isize, _: bool) -> bool { false }
+
+/// Rounds the window's corners. Windows 11 does it, and squares them again while maximized;
+/// Windows 10 has no such setting and ignores the request.
+#[cfg(windows)]
+pub fn round_corners(window: isize) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(window: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+    }
+    const CORNER_PREFERENCE: u32 = 33;
+    const ROUND: u32 = 2;
+    // SAFETY: a valid window handle and a value that lives for the whole call.
+    unsafe { DwmSetWindowAttribute(window, CORNER_PREFERENCE, &ROUND, 4) };
+}
+
+#[cfg(not(windows))]
+pub fn round_corners(_: isize) {}

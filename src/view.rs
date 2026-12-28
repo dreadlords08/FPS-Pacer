@@ -83,8 +83,9 @@ impl App {
             Err(e) => ("--".into(), e.clone(), 13.0),
         };
         let center = pos2(x, rect.top() + 56.0 + space * 0.36);
-        let number = headline(&painter, &value, big, WHITE, rect.width());
-        painter.galley(center - number.size() / 2.0, number, WHITE);
+        let (number_size, color) = if value == "--" { (big * 0.4, MUTED) } else { (big, WHITE) };
+        let number = headline(&painter, &value, number_size, color, rect.width());
+        painter.galley(center - number.size() / 2.0, number, color);
         let text = painter.layout(detail, regular(size), BODY_MUTED, rect.width() - 40.0);
         let at = pos2(x - text.size().x / 2.0, rect.top() + 56.0 + space * 0.82 - text.size().y / 2.0);
         painter.galley(at, text, BODY_MUTED);

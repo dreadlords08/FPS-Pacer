@@ -106,6 +106,9 @@ impl App {
             last_sample: Instant::now(),
         };
         app.set_glass(settings.glass);
+        if let Some(window) = window {
+            glass::round_corners(window);
+        }
         app
     }
 

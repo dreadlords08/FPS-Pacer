@@ -83,6 +83,11 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
+/// The same radius Windows 11 uses for its windows.
+fn corner(painter: &egui::Painter) -> f32 {
+    if painter.ctx().input(|i| i.viewport().maximized.unwrap_or(false)) { 0.0 } else { 8.0 }
+}
+
 pub struct Theme {
     glass: bool,
     tint: f32,
@@ -131,19 +136,20 @@ impl Theme {
 
     pub fn background(&self, painter: &egui::Painter, rect: Rect) {
         if !self.glass {
-            painter.rect_filled(rect, 0.0, mix(PAGE, self.accent, self.tint * 0.35));
+            painter.rect_filled(rect, corner(painter), mix(PAGE, self.accent, self.tint * 0.35));
             return;
         }
         // From dark smoked glass to glass in the accent colour, darkened so text stays readable.
         let color = mix(PAGE, mix(Color32::BLACK, self.accent, 0.72), self.tint);
         let alpha = (165.0 + 50.0 * self.tint) as u8;
-        painter.rect_filled(rect, 0.0, faint(color.r(), color.g(), color.b(), alpha));
+        painter.rect_filled(rect, corner(painter), faint(color.r(), color.g(), color.b(), alpha));
     }
 
     /// Strip behind the window title: true black, or a darker sheet of glass.
     pub fn nav(&self, painter: &egui::Painter, rect: Rect) {
         let fill = if self.glass { faint(0, 0, 0, 90) } else { Color32::BLACK };
-        painter.rect_filled(rect, 0.0, fill);
+        let radius = corner(painter);
+        painter.rect_filled(rect, egui::Rounding { nw: radius, ne: radius, sw: 0.0, se: 0.0 }, fill);
     }
 
     /// A surface with a hairline edge. `level` 0 is a panel, 1 a tile on a panel.
