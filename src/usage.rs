@@ -1,8 +1,11 @@
-//! System-wide CPU, RAM and GPU usage.
+//! System-wide CPU, RAM and GPU usage, and CPU and GPU power.
 //! GPU load comes from the Windows "GPU Engine" performance counters (3D engine),
 //! so it works with NVIDIA, AMD and Intel.
+//! CPU power comes from the Windows "Energy Meter" counters, which need no driver
+//! or admin rights but do not exist on every PC.
 
 use crate::temps::{Sensors, Temps};
+use std::collections::HashMap;
 use sysinfo::System;
 
 #[derive(Default)]
@@ -13,17 +16,26 @@ pub struct Usage {
     /// None when Windows does not expose the counter (or on the first reading).
     pub gpu: Option<f32>,
     pub temps: Temps,
+    /// CPU package power in watts; None when Windows has no energy meter for it.
+    pub cpu_watts: Option<f32>,
+    pub gpu_watts: Option<f32>,
 }
 
 pub struct Monitor {
     system: System,
-    gpu: Option<gpu::Counter>,
+    gpu: Option<pdh::Counter>,
+    power: Option<pdh::Counter>,
     sensors: Sensors,
 }
 
 impl Monitor {
     pub fn new() -> Self {
-        Self { system: System::new(), gpu: gpu::Counter::new(), sensors: Sensors::new() }
+        Self {
+            system: System::new(),
+            gpu: pdh::Counter::new(r"\GPU Engine(*engtype_3D)\Utilization Percentage"),
+            power: pdh::Counter::new(r"\Energy Meter(*)\Power"),
+            sensors: Sensors::new(),
+        }
     }
 
     /// Call about once a second; CPU and GPU load are measured between calls.
@@ -34,15 +46,39 @@ impl Monitor {
             cpu: self.system.global_cpu_usage(),
             ram_used: self.system.used_memory(),
             ram_total: self.system.total_memory(),
-            gpu: self.gpu.as_mut().and_then(|c| c.sample()),
+            gpu: self.gpu.as_mut().and_then(|c| c.sample()).and_then(|items| busiest_gpu(&items)),
+            cpu_watts: self.power.as_mut().and_then(|c| c.sample()).and_then(|items| package_watts(&items)),
+            gpu_watts: self.sensors.gpu_watts(),
             temps: self.sensors.read(),
         }
     }
 }
 
+/// One entry per process and engine. Add them up per GPU, show the busiest GPU.
+fn busiest_gpu(items: &[(String, f64)]) -> Option<f32> {
+    let mut per_gpu: HashMap<&str, f64> = HashMap::new();
+    for (name, value) in items {
+        let adapter = name.split_once("luid_").map_or("", |(_, rest)| rest);
+        let adapter = adapter.split("_eng_").next().unwrap_or("");
+        *per_gpu.entry(adapter).or_default() += value;
+    }
+    per_gpu.values().copied().reduce(f64::max).map(|v| v.min(100.0) as f32)
+}
+
+/// Sums the whole-package meters ("RAPL_Package0_PKG", in milliwatts), leaving out
+/// the per-core and other parts that are already inside them.
+fn package_watts(items: &[(String, f64)]) -> Option<f32> {
+    let packages: Vec<f64> = items.iter()
+        .filter(|(name, _)| name.to_ascii_uppercase().ends_with("_PKG"))
+        .map(|(_, milliwatts)| *milliwatts)
+        .collect();
+    let total: f64 = packages.iter().sum();
+    (total > 0.0).then_some((total / 1000.0) as f32)
+}
+
 #[cfg(windows)]
-mod gpu {
-    use std::{collections::HashMap, ffi::c_void};
+mod pdh {
+    use std::ffi::c_void;
 
     #[repr(C)]
     struct Item {
@@ -68,8 +104,9 @@ mod gpu {
     }
 
     impl Counter {
-        pub fn new() -> Option<Self> {
-            let path: Vec<u16> = "\\GPU Engine(*engtype_3D)\\Utilization Percentage\0".encode_utf16().collect();
+        /// `path` is the English counter path, so it works on any Windows language.
+        pub fn new(path: &str) -> Option<Self> {
+            let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
             // SAFETY: valid out-pointers and a null-terminated path; Drop closes the query.
             unsafe {
                 let mut query = std::ptr::null_mut();
@@ -85,7 +122,8 @@ mod gpu {
             }
         }
 
-        pub fn sample(&mut self) -> Option<f32> {
+        /// Name and value of every instance of the counter.
+        pub fn sample(&mut self) -> Option<Vec<(String, f64)>> {
             // SAFETY: PDH is asked for the size first; the buffer is 8-byte aligned
             // and at least that large, and the name pointers point inside it.
             unsafe {
@@ -101,22 +139,14 @@ mod gpu {
                 if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, items) != 0 {
                     return None;
                 }
-                // One entry per process and engine. Add them up per GPU, show the busiest GPU.
-                let mut per_gpu: HashMap<String, f64> = HashMap::new();
-                for item in std::slice::from_raw_parts(items, count as usize) {
-                    if item.status > 1 {
-                        continue;
-                    }
+                let items = std::slice::from_raw_parts(items, count as usize);
+                Some(items.iter().filter(|i| i.status <= 1).map(|item| {
                     let mut len = 0;
                     while *item.name.add(len) != 0 {
                         len += 1;
                     }
-                    let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.name, len));
-                    let adapter = name.split_once("luid_").map_or("", |(_, rest)| rest);
-                    let adapter = adapter.split("_eng_").next().unwrap_or("");
-                    *per_gpu.entry(adapter.to_owned()).or_default() += item.value;
-                }
-                per_gpu.values().copied().reduce(f64::max).map(|v| v.min(100.0) as f32)
+                    (String::from_utf16_lossy(std::slice::from_raw_parts(item.name, len)), item.value)
+                }).collect())
             }
         }
     }
@@ -130,10 +160,10 @@ mod gpu {
 }
 
 #[cfg(not(windows))]
-mod gpu {
+mod pdh {
     pub struct Counter;
     impl Counter {
-        pub fn new() -> Option<Self> { None }
-        pub fn sample(&mut self) -> Option<f32> { None }
+        pub fn new(_path: &str) -> Option<Self> { None }
+        pub fn sample(&mut self) -> Option<Vec<(String, f64)>> { None }
     }
 }

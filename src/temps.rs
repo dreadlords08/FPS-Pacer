@@ -1,4 +1,4 @@
-//! GPU temperature.
+//! GPU temperature and power draw.
 //! NVIDIA cards are read through NVML, which comes with the driver.
 //! MSI Afterburner's shared memory (layout from MAHMSharedMemory.h) is used if it is running.
 
@@ -52,6 +52,11 @@ impl Sensors {
         }
         temps
     }
+
+    /// GPU power in watts. Only NVIDIA cards that report it.
+    pub fn gpu_watts(&self) -> Option<f32> {
+        self.nvml.as_ref().and_then(|g| g.watts())
+    }
 }
 
 #[cfg(windows)]
@@ -68,10 +73,12 @@ mod nvml {
     type Init = unsafe extern "C" fn() -> i32;
     type ByIndex = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
     type Temperature = unsafe extern "C" fn(*mut c_void, i32, *mut u32) -> i32;
+    type Power = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 
     pub struct Gpu {
         device: *mut c_void,
         temperature: Temperature,
+        power: Option<Power>,
     }
 
     impl Gpu {
@@ -95,8 +102,15 @@ mod nvml {
                 if init() != 0 || by_index(0, &mut device) != 0 {
                     return None;
                 }
-                Some(Self { device, temperature })
+                let power = symbol(b"nvmlDeviceGetPowerUsage\0").map(|p| mem::transmute::<*const c_void, Power>(p));
+                Some(Self { device, temperature, power })
             }
+        }
+
+        pub fn watts(&self) -> Option<f32> {
+            let mut milliwatts = 0;
+            // SAFETY: the device handle came from NVML and the out-pointer is valid.
+            (unsafe { (self.power?)(self.device, &mut milliwatts) } == 0).then_some(milliwatts as f32 / 1000.0)
         }
 
         pub fn temperature(&self) -> Option<f32> {
@@ -113,5 +127,6 @@ mod nvml {
     impl Gpu {
         pub fn new() -> Option<Self> { None }
         pub fn temperature(&self) -> Option<f32> { None }
+        pub fn watts(&self) -> Option<f32> { None }
     }
 }

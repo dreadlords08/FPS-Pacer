@@ -170,15 +170,22 @@ impl App {
         }
     }
 
-    /// CPU, GPU (with its temperature) and RAM in one strip.
+    /// CPU and GPU (with their power and temperature) and RAM in one strip.
     fn show_usage(&self, ui: &mut egui::Ui, rect: Rect) {
         const GB: f64 = 1024.0 * 1024.0 * 1024.0;
         self.theme.panel(ui.painter(), rect);
         let u = &self.usage;
         let ram = if u.ram_total == 0 { 0.0 } else { u.ram_used as f32 / u.ram_total as f32 };
-        let gpu_title = u.temps.gpu.map_or("GPU".into(), |t| format!("GPU  •  {t:.0} °C"));
+        // Readings the PC does not offer are left out of the title.
+        let separator = if self.mini { " " } else { "  •  " };
+        let title = |name: &str, temp: Option<f32>, watts: Option<f32>| {
+            [Some(name.to_string()), temp.map(|t| format!("{t:.0} °C")), watts.map(|w| format!("{w:.0} W"))]
+                .into_iter().flatten().collect::<Vec<_>>().join(separator)
+        };
+        let cpu_title = title("CPU", None, u.cpu_watts);
+        let gpu_title = title("GPU", u.temps.gpu, u.gpu_watts);
         let items = [
-            ("CPU".to_string(), format!("{:.0}%", u.cpu), u.cpu / 100.0),
+            (cpu_title, format!("{:.0}%", u.cpu), u.cpu / 100.0),
             (gpu_title, u.gpu.map_or("N/A".into(), |g| format!("{g:.0}%")), u.gpu.unwrap_or(0.0) / 100.0),
             ("RAM".to_string(), format!("{:.1} / {:.1} GB", u.ram_used as f64 / GB, u.ram_total as f64 / GB), ram),
         ];
@@ -188,7 +195,7 @@ impl App {
         for (i, (title, value, fill)) in items.into_iter().enumerate() {
             let x = inner.left() + i as f32 * (width + gap);
             let painter = ui.painter_at(rect);
-            painter.text(pos2(x, inner.top()), Align2::LEFT_TOP, title, regular(12.0), MUTED);
+            painter.text(pos2(x, inner.top()), Align2::LEFT_TOP, title, regular(if self.mini { 11.0 } else { 12.0 }), MUTED);
             let size = if self.mini { 13.0 } else { 17.0 };
             painter.text(pos2(x, inner.center().y + 1.0), Align2::LEFT_CENTER, value, regular(size), WHITE);
             let bar = Rect::from_min_size(pos2(x, inner.bottom() - 9.0), vec2(width, 8.0));
