@@ -7,16 +7,12 @@ This is a just-for-fun project, built entirely with Claude AI.
 
 ## Downloads
 
-You need both of these:
-
-1. **RTSS** (RivaTuner Statistics Server): [official download on Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download). Install it and keep it running.
-2. **rtss-cli** v1.0.0: [download from GitHub](https://github.com/xanderfrangos/rtss-cli/releases/tag/v1.0.0). Put `rtss-cli.exe` in the same folder as the app.
+You only need **RTSS** (RivaTuner Statistics Server): [official download on Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download). Install it, keep it running, then start FPS Pacer.
 
 ## Important requirements
 
 - Windows 10/11 x64
 - RivaTuner Statistics Server (RTSS) installed and running
-- `rtss-cli.exe` beside `recelix-fps-pacer.exe` or in `PATH`
 - Rust toolchain only if building from source
 
 RTSS is the component that hooks the game's presentation path and applies the cap. Keep RTSS running while playing. Compatibility depends on the game, graphics API, RTSS detection level, and anti-cheat policy. Do not use injection-based tools in games whose rules prohibit them.
@@ -34,15 +30,9 @@ cargo build --release
 Executable output:
 `target\\release\\recelix-fps-pacer.exe`
 
-## RTSS CLI
+## How the limit is applied
 
-The app applies a selected game's profile using:
-
-```powershell
-rtss-cli.exe property:set game.exe FramerateLimit 60
-```
-
-To remove the cap, it sets the value to `0`.
+FPS Pacer loads `RTSSHooks64.dll` from your RTSS install folder and writes `FramerateLimit` to the game's RTSS profile. A value of `0` removes the cap.
 
 ## Current scope
 

@@ -32,7 +32,6 @@ struct Running {
 struct App {
     theme: Theme,
     selected_exe: Option<PathBuf>,
-    rtss_cli: String,
     status: String,
     limits: limits::Limits,
     last_scan: Instant,
@@ -59,7 +58,6 @@ impl App {
         Self {
             theme: Theme::new(ctx),
             selected_exe: None,
-            rtss_cli: "rtss-cli.exe".into(),
             status: String::new(),
             limits: limits::Limits::default(),
             last_scan: Instant::now() - Duration::from_secs(5),

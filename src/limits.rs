@@ -29,13 +29,13 @@ impl App {
             self.status = "Enter a whole-number FPS target from 10 to 1000.".into();
             return;
         }
-        // Without RTSS, rtss-cli reads back 0, which would look like a successful disable.
+        // RTSS must be running to pick the change up in a game.
         if !self.rtss_running() {
             self.status = "RTSS is not running. Start RivaTuner Statistics Server first.".into();
             return;
         }
         let stem = name.strip_suffix(".exe").unwrap_or(name);
-        match rtss::set_limit(&self.rtss_cli, name, fps) {
+        match rtss::set_limit(name, fps) {
             Ok(()) if fps == 0 => {
                 self.limits.applied.remove(&name.to_lowercase());
                 self.status = format!("Removed the FPS cap for {stem}.");
