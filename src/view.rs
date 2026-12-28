@@ -5,6 +5,8 @@ use crate::{titlebar, App};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense};
 use std::path::{Path, PathBuf};
 
+/// The official RTSS download page, the same one the README points to.
+const RTSS_DOWNLOAD: &str = "https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download";
 const MARGIN: f32 = 22.0;
 const GAP: f32 = 16.0;
 const USAGE_HEIGHT: f32 = 76.0;
@@ -87,8 +89,18 @@ impl App {
         let number = headline(&painter, &value, number_size, color, rect.width());
         painter.galley(center - number.size() / 2.0, number, color);
         let text = painter.layout(detail, regular(size), BODY_MUTED, rect.width() - 40.0);
-        let at = pos2(x - text.size().x / 2.0, rect.top() + 56.0 + space * 0.82 - text.size().y / 2.0);
+        // Without RTSS the message moves up to make room for the download button.
+        let missing = self.live.is_err();
+        let middle = if missing { 0.66 } else { 0.82 };
+        let at = pos2(x - text.size().x / 2.0, rect.top() + 56.0 + space * middle - text.size().y / 2.0);
+        let below = at.y + text.size().y + 8.0;
         painter.galley(at, text, BODY_MUTED);
+        if missing {
+            let button = Rect::from_center_size(pos2(x, (below + 13.0).min(graph.top() - 17.0)), vec2(142.0, 26.0));
+            if self.theme.download_button(ui, button, "Download RTSS").on_hover_text(RTSS_DOWNLOAD).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(RTSS_DOWNLOAD));
+            }
+        }
 
         self.show_frametime(ui, graph);
     }

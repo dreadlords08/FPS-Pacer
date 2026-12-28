@@ -230,6 +230,21 @@ impl Theme {
         response
     }
 
+    /// A small filled pill with a download arrow.
+    pub fn download_button(&self, ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
+        let (response, hover, rect) = Self::clickable(ui, rect, label);
+        let color = on(self.accent);
+        let painter = ui.painter();
+        painter.rect_filled(rect, rect.height() / 2.0, mix(self.accent, WHITE, hover * 0.12));
+        let c = pos2(rect.left() + 18.0, rect.center().y);
+        let stroke = Stroke::new(1.5_f32, color);
+        painter.line_segment([c + vec2(0.0, -5.5), c + vec2(0.0, 2.0)], stroke);
+        painter.add(egui::Shape::line(vec![c + vec2(-3.5, -1.5), c + vec2(0.0, 2.0), c + vec2(3.5, -1.5)], stroke));
+        painter.line_segment([c + vec2(-5.0, 5.5), c + vec2(5.0, 5.5)], stroke);
+        painter.text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, label, regular(12.0), color);
+        response
+    }
+
     pub fn checkbox(&self, ui: &mut egui::Ui, rect: Rect, label: &str, checked: bool) -> egui::Response {
         let (response, hover, _) = Self::clickable(ui, rect, label);
         let square = Rect::from_min_size(pos2(rect.left(), rect.center().y - 9.0), vec2(18.0, 18.0));
